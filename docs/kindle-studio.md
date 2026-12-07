@@ -332,6 +332,74 @@ Delete the folder when you are done with it.
 
 ---
 
+## Niche research, scored honestly
+
+The build half of this toolkit answers "is this book publishable". `niche`
+answers the question before it: "is this book worth writing". It scores a
+dossier you assemble against the Niche Scorecard, and it will not move a number
+because a claim is stated confidently.
+
+```
+python3 tools/kindle_studio/cli.py niche --template --name "your niche"
+python3 tools/kindle_studio/cli.py niche
+```
+
+`niche.json` holds ten criteria — demand, competition, buyer clarity, author
+advantage, differentiation, series potential, visual scope, durability,
+reachability, compliance — and every claim under them carries an evidence label:
+
+| Label | Worth | Meaning |
+| --- | --- | --- |
+| `VERIFIED` | 5 | You saw it, and there is a source and a date |
+| `ESTIMATED` | 3 | A reasoned judgement from something you read |
+| `INFERRED` | 2 | Follows from the evidence but was not observed |
+| `SIMULATED` | 0.5 | Modelled. A hypothesis wearing a number |
+
+Three behaviours are deliberate:
+
+- **`VERIFIED` without a source and a date is demoted to `INFERRED`** and the
+  demotion is reported. An unsourced number is a guess whether or not it was
+  typed in capitals.
+- **Two independent estimates beat one confident claim.** The gate asks for
+  corroboration, not self-assurance, so a criterion with one strong claim still
+  scores only half.
+- **Blank claims are allowed and worth nothing.** The template has to be
+  readable before it is written, and a blank slot is more honest than a filled-in
+  one you did not check.
+
+The gate is the plan's: **75 of 100**, no criterion under half its points, and
+**Compliance and risk at 6 or better** — a niche that clears 75 while scoring 3
+on compliance is a book that gets pulled. Borrowing a competitor's concept adds
+the Transformation Test: at least 15 words on what your book does that theirs
+does not.
+
+`niche` writes `niche-report.md` beside the dossier: the scorecard, every claim
+with its label and source, the concept card, and what is blocking the gate.
+
+### What it cannot do
+
+It cannot fetch Amazon's Best Seller rank, review counts or search volume for
+you, and it does not pretend to. Those are the numbers the research turns on,
+and they have to come from your own browsing or a paid tool. What the toolkit
+does is refuse to let a guess pass as a finding, keep the date each figure was
+checked, and make the difference visible in the total.
+
+Two things worth knowing from doing this research by hand in December 2026:
+
+- **Category "competition" tables age badly.** A beginner-beekeeping niche is
+  widely listed as low competition, but five near-identical self-published
+  "first year" titles appeared between April and August 2026, all with a
+  month-by-month structure and a varroa chapter. The listings were not wrong
+  when written; they were stale within months. Check publication dates, not just
+  book counts.
+- **Celebrity-led categories are closed at the top and open at the bottom.**
+  Kindle Quick & Easy is led by named television cooks, while the self-published
+  entries in the same category sell at Best Seller Rank 590,000 to 738,000. That
+  is not a wall you beat with better prose; it is a bet, and the scorecard is
+  designed to make you say so out loud.
+
+---
+
 ## Before you click publish
 
 1. Run `build` and `score`, and fix everything they list.

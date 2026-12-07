@@ -143,3 +143,7 @@ devenv.local.yaml
 # and keep the result out of this repository.
 *.epub
 /tools/kindle_studio/.projects/
+
+# Working research notes for a book: niche dossiers, source lists, drafts of
+# competitor notes. Same reasoning as an author's project folder.
+/.research/

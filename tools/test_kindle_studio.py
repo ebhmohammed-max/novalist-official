@@ -27,6 +27,7 @@ from tools.kindle_studio import (  # noqa: E402
     listing,
     manuscript,
     matter,
+    niche,
     prose,
     provenance,
     scorecards,
@@ -975,6 +976,196 @@ class ProseTests(unittest.TestCase):
         self.assertNotIn("reading grade", readability(without).evidence)
         self.assertIn(f"{report.grade:.1f}", readability(with_report).evidence)
         self.assertLess(readability(with_report).points, readability(without).points)
+
+
+# ── niche dossier ───────────────────────────────────────────────────────────
+class NicheTests(unittest.TestCase):
+    def dossier(self, **overrides):
+        data = {
+            "niche": "test niche",
+            "category": "Cookbooks",
+            "concept": {"promise": "A calmer weeknight.", "reader": "The tired cook."},
+            "borrowed_concept": {},
+            "evidence": {},
+            "sources": [{"url": "https://example.org/x", "checked": "2026-12-07", "notes": ""}],
+        }
+        data.update(overrides)
+        return data
+
+    def claim(self, label="ESTIMATED", text="a claim", source="", date=""):
+        return {"claim": text, "evidence": label, "source": source, "date": date}
+
+    def test_template_parses_before_it_is_filled_in(self):
+        dossier = niche.parse(niche.template("blank"))
+        self.assertEqual(dossier.name, "blank")
+        self.assertEqual(niche.score(dossier).total, 0)
+
+    def test_unknown_criterion_is_rejected(self):
+        with self.assertRaises(niche.NicheError) as caught:
+            niche.parse(self.dossier(evidence={"vibes": [self.claim()]}))
+        self.assertIn("unknown criterion", str(caught.exception))
+
+    def test_criterion_aliases_are_accepted(self):
+        dossier = niche.parse(
+            self.dossier(evidence={"differentiation_room": [self.claim()]})
+        )
+        self.assertIn("difference", dossier.claims)
+
+    def test_unknown_label_is_rejected_rather_than_scored(self):
+        with self.assertRaises(niche.NicheError) as caught:
+            niche.parse(self.dossier(evidence={"demand": [self.claim("PROBABLY")]}))
+        self.assertIn("use one of", str(caught.exception))
+
+    def test_verified_without_a_source_is_demoted(self):
+        dossier = niche.parse(
+            self.dossier(evidence={"demand": [self.claim("VERIFIED", "big market")]})
+        )
+        claim = dossier.claims["demand"][0]
+        self.assertEqual(claim.label, "INFERRED")
+        self.assertTrue(claim.demoted)
+        self.assertTrue(any("demoted" in note or "labelled VERIFIED" in note for note in niche.audit(dossier)))
+
+    def test_verified_with_source_and_date_is_kept(self):
+        dossier = niche.parse(
+            self.dossier(
+                evidence={"demand": [self.claim("VERIFIED", "big market", "https://x", "2026-12-07")]}
+            )
+        )
+        self.assertEqual(dossier.claims["demand"][0].label, "VERIFIED")
+
+    def test_blank_claims_earn_nothing(self):
+        dossier = niche.parse(self.dossier(evidence={"demand": [self.claim(text="")]}))
+        self.assertEqual(dossier.claims.get("demand"), [])
+
+    def test_score_rewards_corroboration_not_confidence(self):
+        one_verified = niche.parse(
+            self.dossier(evidence={"demand": [self.claim("VERIFIED", "x", "s", "d")]})
+        )
+        two_estimated = niche.parse(
+            self.dossier(evidence={"demand": [self.claim("ESTIMATED"), self.claim("ESTIMATED")]})
+        )
+        # Two independent estimates should be worth at least one confident
+        # claim: the gate asks for corroboration, not self-assurance.
+        self.assertGreaterEqual(
+            niche.score(two_estimated).total, niche.score(one_verified).total
+        )
+
+    def test_gate_stops_a_thin_dossier(self):
+        dossier = niche.parse(self.dossier(evidence={"demand": [self.claim()]}))
+        card = niche.score(dossier)
+        verdict, blockers = niche.gate(card, dossier)
+        self.assertEqual(verdict, "STOP")
+        self.assertTrue(any("below the" in b for b in blockers))
+
+    def test_gate_stops_weak_compliance_even_at_a_passing_total(self):
+        strong = {
+            key: [self.claim("VERIFIED", text="x", source="s", date="2026-12-07") for _ in range(2)]
+            for key in niche.CRITERION_KEYS
+        }
+        strong["compliance"] = [self.claim("INFERRED")]
+        dossier = niche.parse(self.dossier(evidence=strong))
+        card = niche.score(dossier)
+        verdict, blockers = niche.gate(card, dossier)
+        self.assertEqual(verdict, "STOP")
+        self.assertTrue(any("Compliance and risk" in b for b in blockers))
+
+    def test_gate_proceeds_on_a_strong_dossier(self):
+        strong = {
+            key: [self.claim("VERIFIED", text="x", source="s", date="2026-12-07") for _ in range(2)]
+            for key in niche.CRITERION_KEYS
+        }
+        dossier = niche.parse(
+            self.dossier(
+                evidence=strong,
+                sources=[
+                    {"url": f"https://example.org/{i}", "checked": "2026-12-07", "notes": ""}
+                    for i in range(3)
+                ],
+            )
+        )
+        card = niche.score(dossier)
+        verdict, blockers = niche.gate(card, dossier)
+        self.assertEqual(verdict, "PROCEED", blockers)
+        self.assertEqual(blockers, [])
+
+    def test_transformation_test_requires_a_real_difference(self):
+        short = niche.parse(
+            self.dossier(borrowed_concept={"source_title": "A Book", "differs_by": "better"})
+        )
+        self.assertIn("at least", niche.transformation_problem(short))
+
+        long = " ".join(["meaningful"] * 16)
+        good = niche.parse(
+            self.dossier(borrowed_concept={"source_title": "A Book", "differs_by": long})
+        )
+        self.assertEqual(niche.transformation_problem(good), "")
+
+    def test_no_borrowed_concept_means_no_transformation_demand(self):
+        dossier = niche.parse(self.dossier())
+        self.assertEqual(niche.transformation_problem(dossier), "")
+
+    def test_concept_card_counts_written_slots(self):
+        dossier = niche.parse(self.dossier())
+        card = niche.concept_card(dossier)
+        self.assertIn("2 of 8 slots written", card)
+        self.assertIn("A calmer weeknight.", card)
+        self.assertIn("not written yet", card)
+
+    def test_audit_flags_missing_sources_and_simulation(self):
+        dossier = niche.parse(
+            self.dossier(
+                sources=[],
+                evidence={"demand": [self.claim("SIMULATED", "modelled sales")]},
+            )
+        )
+        notes = " ".join(niche.audit(dossier))
+        self.assertIn("no sources logged", notes)
+        self.assertIn("simulated", notes)
+        self.assertIn("nothing is labelled VERIFIED", notes)
+
+    def test_template_has_every_criterion(self):
+        data = niche.template()
+        self.assertEqual(set(data["evidence"]), set(niche.CRITERION_KEYS))
+        self.assertEqual(len(data["concept"]), 8)
+
+    def test_cli_writes_template_then_scores_it(self):
+        from tools.kindle_studio import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "niche.json"
+            code = cli.main(["niche", "--niche-file", str(path), "--template", "--name", "t"])
+            self.assertEqual(code, 0)
+            self.assertTrue(path.exists())
+            self.assertEqual(json.loads(path.read_text())["niche"], "t")
+            # A blank dossier parses, scores zero, and stops.
+            self.assertEqual(cli.main(["niche", "--niche-file", str(path)]), 1)
+            self.assertTrue((Path(tmp) / "niche-report.md").exists())
+
+    def test_cli_refuses_to_clobber_a_dossier_without_force(self):
+        from tools.kindle_studio import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "niche.json"
+            path.write_text(json.dumps(self.dossier()))
+            with self.assertRaises(SystemExit):
+                cli.main(["niche", "--niche-file", str(path), "--template"])
+            self.assertEqual(cli.main(["niche", "--niche-file", str(path), "--template", "--force"]), 0)
+
+    def test_cli_rejects_a_malformed_dossier(self):
+        from tools.kindle_studio import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "niche.json"
+            path.write_text(json.dumps(self.dossier(evidence={"vibes": [self.claim()]})))
+            with self.assertRaises(SystemExit) as caught:
+                cli.main(["niche", "--niche-file", str(path)])
+            self.assertIn("niche problem", str(caught.exception))
+
+    def test_render_is_plain_text(self):
+        text = niche.render(niche.parse(self.dossier()))
+        self.assertIn("Niche Scorecard", text)
+        self.assertIn("Niche gate: STOP", text)
+        self.assertIn("Concept DNA", text)
 
 
 # ── listing kit ─────────────────────────────────────────────────────────────

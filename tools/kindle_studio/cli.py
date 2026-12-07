@@ -34,6 +34,10 @@ Commands, run from the repo root:
     python tools/kindle_studio/cli.py report
         One HTML readout of everything: build/report.html
 
+    python tools/kindle_studio/cli.py niche
+        Score a niche dossier against the evidence you collected, refusing a
+        claim labelled VERIFIED that has no source and date.
+
     python tools/kindle_studio/cli.py provenance --template
         Start the authorship log; then rerun without --template to get the
         disclosure answer sheet.
@@ -59,6 +63,7 @@ from tools.kindle_studio import (  # noqa: E402
     listing,
     matter,
     manuscript,
+    niche,
     prose,
     provenance,
     report as report_mod,
@@ -380,6 +385,69 @@ def cmd_init(args) -> int:
     return 0
 
 
+def cmd_niche(args) -> int:
+    """Score a niche dossier and print the gate plus the concept card."""
+    path = Path(args.niche_file).resolve() if args.niche_file else _project(args.project) / "niche.json"
+    if args.template:
+        if path.exists() and not args.force:
+            raise SystemExit(f"{path} exists; pass --force to overwrite it")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(niche.template(args.name or path.parent.name), indent=2) + "\n", encoding="utf-8")
+        print(f"Wrote {path}")
+        print("Each criterion needs at least one claim with an evidence label and a source.")
+        return 0
+    if not path.exists():
+        raise SystemExit(f"missing {path}; run 'cli.py niche --template' to start one")
+    try:
+        dossier = niche.load(path)
+    except niche.NicheError as error:
+        raise SystemExit(f"niche problem: {error}") from error
+
+    print(niche.render(dossier).rstrip("\n"))
+    card = niche.score(dossier)
+    verdict, blockers = niche.gate(card, dossier)
+    out = path.parent / "niche-report.md"
+    out.write_text(_niche_markdown(dossier, card, verdict, blockers), encoding="utf-8")
+    print(f"\nWrote {out}")
+    return 0 if verdict == "PROCEED" else 1
+
+
+def _niche_markdown(dossier, card, verdict: str, blockers: list[str]) -> str:
+    lines = [f"# Niche scorecard — {dossier.name}", ""]
+    if dossier.category:
+        lines += [f"Category: {dossier.category}", ""]
+    lines += [f"**{verdict}** — {card.total}/100", ""]
+    if blockers:
+        lines += ["## What is blocking it", ""]
+        lines += [f"- {blocker}" for blocker in blockers]
+        lines += [""]
+    lines += ["## Criteria", "", "| Criterion | Points | Evidence |", "| --- | --- | --- |"]
+    for criterion in card.criteria:
+        lines.append(
+            f"| {criterion.name} | {criterion.points}/{criterion.maximum} | "
+            f"{criterion.evidence.replace('|', '/')} |"
+        )
+    lines += ["", "## Evidence, claim by claim", ""]
+    for key, label, _ in niche.CRITERIA:
+        items = dossier.claims.get(key, [])
+        lines += [f"### {label}", ""]
+        if not items:
+            lines += ["No evidence recorded.", ""]
+            continue
+        for item in items:
+            source = f" — {item.source}" if item.source else ""
+            date = f" ({item.date})" if item.date else ""
+            lines.append(f"- **[{item.label}]** {item.text}{source}{date}")
+        lines += [""]
+    lines += ["## Concept DNA", "", "```", niche.concept_card(dossier).rstrip("\n"), "```", ""]
+    notes = niche.audit(dossier)
+    if notes:
+        lines += ["## Dossier notes", ""]
+        lines += [f"- {note}" for note in notes]
+        lines += [""]
+    return "\n".join(lines)
+
+
 def cmd_figures(args) -> int:
     project = _project(args.project)
     assets = _render_figures(project, write=True)
@@ -607,6 +675,58 @@ def _absent_package_report() -> validate.Report:
     return report
 
 
+def _demo_niche() -> dict:
+    """A small, honest dossier: claims, labels, sources, and a concept card."""
+    def claim(text: str, label: str, source: str = "", date: str = "") -> dict:
+        return {"claim": text, "evidence": label, "source": source, "date": date}
+
+    return {
+        "niche": "weeknight cooking for people who dislike cooking",
+        "category": "Cookbooks, Food & Wine > Quick & Easy",
+        "concept": {
+            "title_shape": "Quiet Kitchen",
+            "promise": "Four decisions that make weeknight cooking calmer, not faster.",
+            "reader": "Cooks because they must, four nights a week, with no interest in becoming a cook.",
+            "moment": "6:40pm, tired, fridge open, deciding nothing.",
+            "transformation": "Gets one good dinner made without decision fatigue or a sink of pans.",
+            "angle": "Every quick cookbook sells speed. This one sells fewer decisions.",
+            "not_this": "Not a meal-prep planner, not a 15-minute recipe collection.",
+            "proof": "Cooking logs and repeated meals, not invented menus.",
+        },
+        "borrowed_concept": {"source_title": "", "differs_by": ""},
+        "evidence": {
+            "demand": [
+                claim("Quick & Easy is a stable category with a permanent audience", "ESTIMATED", "publisher category lists", "2026-12-07"),
+                claim("Interest is seasonal but persistent", "INFERRED"),
+            ],
+            "competition": [
+                claim("The Kindle Quick & Easy top sellers are celebrity-led cookbooks", "VERIFIED", "https://us.amazon.com/Best-Sellers-Kindle-Store-Quick-Easy-Cooking/zgbs/digital-text/156202011", "2026-12-07"),
+                claim("Self-published entrants in the same category sit far down the sales rank, 590K-738K", "VERIFIED", "https://us.amazon.com/Budget-Friendly-Weeknight-Dinners-Delicious-Affordable-ebook/dp/B0HDCBJPKQ", "2026-12-07"),
+            ],
+            "buyer": [
+                claim("Buyer is time-poor rather than enthusiast", "ESTIMATED", "review language", "2026-12-07"),
+            ],
+            "advantage": [
+                claim("Author has cooking logs to draw on", "ESTIMATED", "own material", "2026-12-07"),
+            ],
+            "difference": [
+                claim("Top titles sell recipes; few sell decision reduction", "ESTIMATED", "category browsing", "2026-12-07"),
+            ],
+            "series": [claim("Opens to equipment, timing and batch volumes", "INFERRED")],
+            "visual": [claim("Timelines and pan diagrams suit the material", "INFERRED")],
+            "durability": [claim("Home cooking is durable", "ESTIMATED", "long category history", "2026-12-07")],
+            "reach": [claim("Readers gather in home-cooking newsletters", "INFERRED")],
+            "compliance": [
+                claim("No medical or financial claims; recipes are the author's own", "INFERRED"),
+            ],
+        },
+        "sources": [
+            {"url": "https://us.amazon.com/Best-Sellers-Kindle-Store-Quick-Easy-Cooking/zgbs/digital-text/156202011", "checked": "2026-12-07", "notes": "category top sellers"},
+            {"url": "https://us.amazon.com/Budget-Friendly-Weeknight-Dinners-Delicious-Affordable-ebook/dp/B0HDCBJPKQ", "checked": "2026-12-07", "notes": "self-published rank"},
+        ],
+    }
+
+
 def cmd_demo(args) -> int:
     """Build the worked example into a temporary folder, so nothing lands in git."""
     import shutil
@@ -621,6 +741,12 @@ def cmd_demo(args) -> int:
     shutil.copy(source / "manuscript.md", target / "manuscript.md")
     shutil.copy(source / "figures.json", target / "figures" / "specs.json")
     shutil.copy(source / "cover.json", target / "cover" / "concepts.json")
+    # A demo niche dossier, so the research half of the pipeline can be run in
+    # the same minute as the build half. It is deliberately not a passing
+    # dossier: it shows the gate saying no for a stated reason.
+    (target / "niche.json").write_text(
+        json.dumps(_demo_niche(), indent=2) + "\n", encoding="utf-8"
+    )
     (target / "book.json").write_text(
         json.dumps(
             {
@@ -711,6 +837,20 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub.add_parser("report", parents=[common], help="write build/report.html")
 
+    niche_parser = sub.add_parser(
+        "niche",
+        help="score a niche dossier against the evidence you collected",
+    )
+    niche_parser.add_argument("--project", default=None, help="project folder (default: ./book)")
+    niche_parser.add_argument(
+        "--niche-file", default=None, help="path to niche.json (default: PROJECT/niche.json)"
+    )
+    niche_parser.add_argument(
+        "--template", action="store_true", help="write a blank niche.json to fill in"
+    )
+    niche_parser.add_argument("--name", default=None, help="niche name for --template")
+    niche_parser.add_argument("--force", action="store_true", help="overwrite an existing file")
+
     prov = sub.add_parser("provenance", parents=[common], help="authorship log and disclosure answers")
     prov.add_argument("--template", action="store_true", help="rewrite provenance.csv as a template")
 
@@ -726,6 +866,7 @@ def main(argv: list[str] | None = None) -> int:
         "score": cmd_score,
         "prose": cmd_prose,
         "report": cmd_report,
+        "niche": cmd_niche,
         "provenance": cmd_provenance,
     }
     return handlers[args.command](args)
