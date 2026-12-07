@@ -450,6 +450,51 @@ the question you would have skipped, at the point where you can still answer it.
 
 ---
 
+## The fact ledger: is any of this checkable
+
+`scorecard.json` has a `fact_ledger_clean` flag, and on its own that flag is just
+a checkbox. `facts` makes it mean something. It extracts every claim a reader can
+check — money, percentages, dates, quantities, measurements — into `facts.csv`,
+and asks you to record where each one came from.
+
+```
+python3 tools/kindle_studio/cli.py facts --template
+python3 tools/kindle_studio/cli.py facts
+```
+
+Every row needs a **basis**:
+
+| Basis | What you are saying |
+| --- | --- |
+| `source` | You read it somewhere and can name where |
+| `measured` | You measured or counted it yourself |
+| `witnessed` | You saw it happen |
+| `derived` | It follows arithmetically from other claims in the book |
+
+A `source`, `measured` or `witnessed` row needs a **reference** and a **check
+date**. A `derived` row needs no external source, but the arithmetic has to be
+in the book for a reader to follow.
+
+The rule is blunt: **a checkable claim with no basis blocks the build.** So does
+a claim in the manuscript that never made it into the ledger, a basis with no
+reference, and a sourced claim with no date. A row that no longer appears in the
+manuscript is reported but does not block — that is an edit, not a hole.
+
+Two things this deliberately does not do:
+
+- **It does not decide whether a claim is true.** It records whether you can say
+  where it came from and when you checked it. A book of unbacked numbers is not
+  necessarily wrong; it is uncheckable, and that is how a reviewer meets it.
+- **It does not extract prose.** Only things with a number attached. A sentence
+  without a figure is not a fact claim in the sense KDP reviewers act on, and
+  treating opinion as fact would make the ledger unusable.
+
+The Book Quality Index reads the ledger rather than the checkbox. A clean ledger
+scores 10 on "Accuracy and sourcing"; a ledger with an unbacked claim scores 0
+and **names the claim**; a ticked box with no `facts.csv` scores 6, and says why.
+
+---
+
 ## Before you click publish
 
 1. Run `build` and `score`, and fix everything they list.

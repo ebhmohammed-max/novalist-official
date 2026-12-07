@@ -24,6 +24,7 @@ from tools.kindle_studio import (  # noqa: E402
     blueprint,
     cover,
     epub,
+    facts,
     figures,
     listing,
     manuscript,
@@ -1352,6 +1353,153 @@ class BlueprintTests(unittest.TestCase):
             cli.main(["blueprint", "--project", str(project), "--interview", "--harvest"])
             self.assertTrue((project / "drafts" / "interview-sheet.md").exists())
             self.assertTrue((project / "blueprint-report.md").exists())
+
+
+# ── fact ledger ─────────────────────────────────────────────────────────────
+class FactLedgerTests(unittest.TestCase):
+    GOOD = (
+        "id,claim,chapter,kind,basis,reference,checked,applies_to,note\n"
+        "F001,$12,Rules,money,measured,receipts,2026-12-07,UK gas hob,\n"
+        "F002,45 minutes,Rules,quantity,measured,three timed attempts,2026-12-07,fan oven,\n"
+    )
+
+    def document(self, text="# Rules\nIt takes 45 minutes and costs $12.\n"):
+        return manuscript.parse(text)
+
+    def ledger(self, rows=None, text=None):
+        return facts.audit(
+            self.document(),
+            facts.parse(rows if rows is not None else self.GOOD),
+        )
+
+    def test_template_lists_the_claims_it_found(self):
+        csv_text = facts.template(self.document())
+        header = csv_text.splitlines()[0]
+        self.assertIn("basis", header)
+        rows = facts.parse(csv_text)
+        texts = {row.claim for row in rows}
+        self.assertIn("$12", texts)
+        self.assertIn("45 minutes", texts)
+
+    def test_template_rows_are_unbacked_and_block(self):
+        ledger = facts.audit(self.document(), facts.parse(facts.template(self.document())))
+        self.assertFalse(ledger.clean)
+        self.assertTrue(any("has no basis" in problem for problem in ledger.blocking()))
+
+    def test_a_fully_backed_ledger_is_clean(self):
+        ledger = self.ledger()
+        self.assertTrue(ledger.clean, ledger.blocking())
+        self.assertEqual(ledger.unlogged, [])
+
+    def test_unknown_basis_is_refused(self):
+        with self.assertRaises(facts.FactError) as caught:
+            facts.parse("claim,basis\n$12,vibes\n")
+        self.assertIn("use one of", str(caught.exception))
+
+    def test_missing_columns_are_refused(self):
+        with self.assertRaises(facts.FactError) as caught:
+            facts.parse("claim,chapter\n$12,Rules\n")
+        self.assertIn("missing column", str(caught.exception))
+
+    def test_duplicate_ids_are_refused(self):
+        with self.assertRaises(facts.FactError) as caught:
+            facts.parse(
+                "id,claim,basis\nF1,a,measured\nF1,b,measured\n"
+            )
+        self.assertIn("duplicate id", str(caught.exception))
+
+    def test_basis_without_a_reference_is_a_problem(self):
+        ledger = self.ledger("id,claim,basis,checked\nF001,$12,source,\n")
+        self.assertIn(ledger.rows[0], ledger.unsourced)
+        self.assertFalse(ledger.clean)
+
+    def test_sourced_but_undated_is_a_problem(self):
+        ledger = self.ledger("id,claim,basis,reference\nF001,$12,source,a book\n")
+        self.assertIn(ledger.rows[0], ledger.undated)
+        self.assertFalse(ledger.clean)
+
+    def test_derived_claims_need_no_external_reference(self):
+        ledger = self.ledger("id,claim,basis\nF001,45 minutes,derived\n")
+        self.assertEqual(ledger.unsourced, [])
+        # $12 is still unlogged, so the ledger is not clean yet.
+        self.assertTrue(any("$12" in problem for problem in ledger.blocking()))
+
+    def test_unlogged_claim_in_the_manuscript_is_a_problem(self):
+        ledger = self.ledger("id,claim,basis,reference,checked\nF001,$12,measured,receipts,2026-12-07\n")
+        self.assertEqual([c.text for c in ledger.unlogged], ["45 minutes"])
+        self.assertIn("unlogged", ledger.blocking()[0])
+
+    def test_a_row_covering_a_sentence_backs_the_numbers_inside_it(self):
+        ledger = self.ledger(
+            "id,claim,basis,reference,checked\n"
+            "F001,it takes 45 minutes and costs $12,measured,receipts,2026-12-07\n"
+        )
+        self.assertTrue(ledger.clean, ledger.blocking())
+
+    def test_rows_no_longer_in_the_manuscript_are_reported_not_blocking(self):
+        ledger = self.ledger(self.GOOD + "F003,99 pounds,Rules,money,source,a shop,2026-12-07,\n")
+        self.assertEqual([row.id for row in ledger.unmatched_rows], ["F003"])
+        self.assertTrue(ledger.clean, ledger.blocking())
+
+    def test_extraction_finds_money_dates_measures_and_quantities(self):
+        document = manuscript.parse(
+            "# C\nIn 2026 it cost $14 and took 3 hours at 180°C, up 12%.\n"
+        )
+        kinds = {claim.kind for claim in facts.claims_in(document)}
+        self.assertEqual(kinds, {"money", "date", "quantity", "measure", "percentage"})
+
+    def test_names_skip_sentence_starts_and_common_words(self):
+        document = manuscript.parse("# C\nThe pan was hot. Then Ada arrived.\n")
+        self.assertEqual([c.text for c in facts.names_in(document)], ["Ada"])
+
+    def test_render_is_plain_and_names_the_blockers(self):
+        text = facts.render(self.ledger("id,claim,basis\nF001,$12,\n"))
+        self.assertIn("No basis recorded", text)
+        self.assertIn("F001", text)
+        self.assertIn("block the build", text)
+
+    def test_scorecard_prefers_a_measured_ledger_over_a_ticked_box(self):
+        document = self.document()
+
+        class Package:
+            ok = True
+
+            def verdict(self):
+                return "PASS"
+
+        def accuracy(card):
+            return next(c for c in card.criteria if c.name.startswith("Accuracy"))
+
+        clean = facts.audit(document, facts.parse(self.GOOD))
+        dirty = facts.audit(document, facts.parse(facts.template(document)))
+
+        with_ledger = scorecards.book_quality(
+            document, Package(), [], None, {}, None, clean
+        )
+        with_dirty = scorecards.book_quality(
+            document, Package(), [], None, {}, None, dirty
+        )
+        with_none = scorecards.book_quality(
+            document, Package(), [], None, {"fact_ledger_clean": True}
+        )
+
+        self.assertEqual(accuracy(with_ledger).points, 10)
+        self.assertEqual(accuracy(with_dirty).points, 0)
+        self.assertIn("has no basis", accuracy(with_dirty).evidence)
+        self.assertEqual(accuracy(with_none).points, 6)
+        self.assertIn("no facts.csv", accuracy(with_none).evidence)
+
+    def test_cli_template_then_audit(self):
+        from tools.kindle_studio import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "book"
+            project.mkdir()
+            (project / "manuscript.md").write_text("# C\nIt cost $12.\n")
+            self.assertEqual(cli.main(["facts", "--project", str(project), "--template"]), 0)
+            self.assertTrue((project / "facts.csv").exists())
+            # Blank bases block.
+            self.assertEqual(cli.main(["facts", "--project", str(project)]), 1)
 
 
 # ── listing kit ─────────────────────────────────────────────────────────────

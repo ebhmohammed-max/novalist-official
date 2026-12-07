@@ -49,6 +49,7 @@ def book_quality(
     cover_png: bytes | None,
     scores: dict,
     prose_report=None,
+    fact_ledger=None,
 ) -> Scorecard:
     """Book Quality Index, 100 points.
 
@@ -92,13 +93,29 @@ def book_quality(
         )
         + ("author confirmed the read-aloud pass" if readability else "no read-aloud pass recorded yet"),
     )
+    # A measured ledger beats a ticked box. The checkbox is only the fallback
+    # for a project that has no facts.csv, and it is worth less than half.
     ledger = scores.get("fact_ledger_clean")
-    card.add(
-        "Accuracy and sourcing",
-        10 if ledger else 3,
-        10,
-        "fact ledger marked clean" if ledger else "fact ledger not yet marked clean in scorecard.json",
-    )
+    if fact_ledger is not None:
+        if fact_ledger.clean:
+            points, evidence = 10, f"fact ledger clean, {fact_ledger.summary()}"
+        else:
+            blocking = fact_ledger.blocking()
+            points = 0 if fact_ledger.unbacked else 3
+            first = blocking[0] if blocking else "unknown problem"
+            evidence = (
+                f"fact ledger has {len(blocking)} problem(s), first: {first}"
+                if blocking
+                else "fact ledger is not clean"
+            )
+    elif ledger:
+        points, evidence = 6, (
+            "fact ledger marked clean in scorecard.json, but there is no facts.csv "
+            "to check it against"
+        )
+    else:
+        points, evidence = 3, "no fact ledger: nothing is backing your numbers yet"
+    card.add("Accuracy and sourcing", points, 10, evidence)
     card.add(
         "Formatting and technical polish",
         5 if package_report.ok else 0,

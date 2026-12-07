@@ -38,6 +38,10 @@ Commands, run from the repo root:
         Score a niche dossier against the evidence you collected, refusing a
         claim labelled VERIFIED that has no source and date.
 
+    python tools/kindle_studio/cli.py facts --template
+        Extract every checkable claim (numbers, money, dates, measures) into
+        facts.csv. A claim with no basis recorded blocks the build.
+
     python tools/kindle_studio/cli.py blueprint --interview --harvest
         Check the chapter plan against its word budget, count the concrete
         detail in the draft, and write the questions only the author can answer.
@@ -64,6 +68,7 @@ from tools.kindle_studio import (  # noqa: E402
     blueprint as blueprint_mod,
     cover as cover_mod,
     epub,
+    facts,
     figures as figures_mod,
     listing,
     matter,
@@ -390,6 +395,41 @@ def cmd_init(args) -> int:
     return 0
 
 
+def _load_ledger(project: Path, document=None):
+    """Parse facts.csv if it exists; return None when the ledger is absent."""
+    path = project / "facts.csv"
+    if not path.exists():
+        return None
+    try:
+        rows = facts.parse(path.read_text(encoding="utf-8"))
+    except facts.FactError as error:
+        raise SystemExit(f"fact ledger problem: {error}") from error
+    return facts.audit(document, rows)
+
+
+def cmd_facts(args) -> int:
+    """Audit every checkable claim, or write a template with the claims filled in."""
+    project = _project(args.project)
+    path = project / "facts.csv"
+    document = _document(project)
+
+    if args.template:
+        if path.exists() and not args.force:
+            raise SystemExit(f"{path} exists; pass --force to overwrite it")
+        path.write_text(facts.template(document), encoding="utf-8")
+        count = len(facts.claims_in(document))
+        print(f"Wrote {path} with {count} claim(s) found in the manuscript.")
+        print("Fill 'basis', 'reference' and 'checked'; a blank basis blocks the build.")
+        return 0
+
+    ledger = _load_ledger(project, document)
+    if ledger is None:
+        raise SystemExit(f"missing {path}; run 'cli.py facts --template' to start one")
+
+    print(facts.render(ledger).rstrip("\n"))
+    return 0 if ledger.clean else 1
+
+
 def cmd_blueprint(args) -> int:
     """Write, check and interview against a chapter-by-chapter blueprint."""
     project = _project(args.project)
@@ -658,8 +698,15 @@ def cmd_score(args) -> int:
 
     log = _load_provenance(project)
     prose_report = prose.analyse(document)
+    fact_ledger = _load_ledger(project, document)
     bqi = scorecards.book_quality(
-        document, package_report, figure_assets, cover_png, scores, prose_report
+        document,
+        package_report,
+        figure_assets,
+        cover_png,
+        scores,
+        prose_report,
+        fact_ledger,
     )
     hai = scorecards.human_authenticity(log.rows, scores)
     licence_ok = bool((project / "LICENCES.md").exists())
@@ -725,8 +772,15 @@ def cmd_report(args) -> int:
     source_report = validate.check_source(book, document, _figure_assets(project), cover_png)
     log = _load_provenance(project)
     prose_report = prose.analyse(document)
+    fact_ledger = _load_ledger(project, document)
     bqi = scorecards.book_quality(
-        document, package_report, figure_assets, cover_png, scores, prose_report
+        document,
+        package_report,
+        figure_assets,
+        cover_png,
+        scores,
+        prose_report,
+        fact_ledger,
     )
     hai = scorecards.human_authenticity(log.rows, scores)
     licence_ok = bool((project / "LICENCES.md").exists())
@@ -935,6 +989,16 @@ def cmd_demo(args) -> int:
     (target / "blueprint.json").write_text(
         json.dumps(_demo_blueprint(), indent=2) + "\n", encoding="utf-8"
     )
+    # The demo book's two numbers are backed by the fictional author's own
+    # timings, so the ledger passes and shows what a clean one looks like.
+    (target / "facts.csv").write_text(
+        "id,claim,chapter,kind,basis,reference,checked,applies_to,note\n"
+        "F001,18 minutes,The one-pan rule,quantity,measured,three timed washes,"
+        "2026-12-07,one pan and one plate,\n"
+        "F002,4 minutes,The one-pan rule,quantity,measured,same three washes,"
+        "2026-12-07,one pan and one plate,\n",
+        encoding="utf-8",
+    )
     (target / "book.json").write_text(
         json.dumps(
             {
@@ -1025,6 +1089,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub.add_parser("report", parents=[common], help="write build/report.html")
 
+    facts_parser = sub.add_parser(
+        "facts",
+        help="audit the fact ledger against every checkable claim in the manuscript",
+    )
+    common_again = [arg for arg in ("--project",) if arg]
+    facts_parser.add_argument("--project", default=None, help="project folder (default: ./book)")
+    facts_parser.add_argument(
+        "--template", action="store_true", help="write facts.csv from the claims found"
+    )
+    facts_parser.add_argument("--force", action="store_true", help="overwrite an existing file")
+
     plan_parser = sub.add_parser(
         "blueprint",
         parents=[common],
@@ -1074,6 +1149,7 @@ def main(argv: list[str] | None = None) -> int:
         "report": cmd_report,
         "niche": cmd_niche,
         "blueprint": cmd_blueprint,
+        "facts": cmd_facts,
         "provenance": cmd_provenance,
     }
     return handlers[args.command](args)
