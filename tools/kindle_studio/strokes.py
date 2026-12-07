@@ -173,6 +173,27 @@ GLYPHS: dict[str, list[Path]] = {
     "'": [[(0.09, 0.00), (0.07, 0.20)]],
     '"': [[(0.08, 0.00), (0.06, 0.20)], [(0.24, 0.00), (0.22, 0.20)]],
     "!": [[(0.12, 0.00), (0.12, 0.70)], _ellipse(0.12, 0.94, 0.055, 0.055, 10)],
+    "\u00df": [
+        # The eszett is a stem with a bowl at the top and a second bowl at the
+        # foot, like a long s fused to a z. Borrowing B and adding a stroke read
+        # as a slashed B, which is a different letter in nobody's alphabet.
+        # Narrow on purpose. At 0.48 wide the upper bowl crowded the following
+        # letter and "Straße" read as "StraBe" with a ligature.
+        [(0.05, XT), (0.05, 1.00)],
+        _arc(0.22, 0.38, 0.17, 0.23, 180, 180),
+        _arc(0.19, 0.77, 0.14, 0.21, 180, 180),
+        [(0.05, 1.00), (0.20, 1.00)],
+    ],
+    "\u00bf": [
+        # The inverted question mark is the question mark turned upside down:
+        # the dot sits at the top and the hook opens below the midline.
+        _open(0.28, 0.76, 0.23, 0.27, 135, 110) + [(0.28, 0.30)],
+        _ellipse(0.28, 0.08, 0.055, 0.055, 10),
+    ],
+    "¡": [
+        [(0.12, 1.00), (0.12, 0.30)],
+        _ellipse(0.12, 0.06, 0.055, 0.055, 10),
+    ],
     "?": [
         _open(0.28, 0.27, 0.23, 0.27, 135, 110) + [(0.28, 0.74)],
         _ellipse(0.28, 0.94, 0.055, 0.055, 10),
@@ -294,7 +315,7 @@ GLYPHS.update(
 ADVANCES: dict[str, float] = {
     "i": 0.22, "j": 0.30, "l": 0.26, "t": 0.44, "f": 0.42, "r": 0.43,
     "m": 0.66, "w": 0.62, " ": 0.34, ".": 0.24, ",": 0.24, ":": 0.24,
-    ";": 0.24, "'": 0.20, '"': 0.42, "!": 0.24, "I": 0.22, "M": 0.66,
+    ";": 0.24, "\u00bf": 0.56, "\u00a1": 0.24, "\u00df": 0.45, "'": 0.20, '"': 0.42, "!": 0.24, "I": 0.22, "M": 0.66,
     "W": 0.68, "-": 0.44, "(": 0.42, ")": 0.42, "/": 0.54, "1": 0.50,
     "c": 0.46, "s": 0.50, "z": 0.50, "a": 0.54, "e": 0.54, "o": 0.54,
     "b": 0.54, "d": 0.54, "g": 0.54, "p": 0.54, "q": 0.54, "n": 0.54,
@@ -316,12 +337,168 @@ SUBSTITUTES = {
 }
 
 
+# ── accents ───────────────────────────────────────────────────────────────────
+# A book titled "café" or "Straße" must not render a box. Rather than draw every
+# accented letter, the mark is composed over a base glyph it already has, which
+# is also how a type designer would describe it. Marks overwrite the base's
+# original dot where one exists.
+
+# mark: (centre x, half-width). The y is derived from the base glyph: an accent
+# sits just above the x-height on a lowercase letter and just above the cap
+# height on a capital, which is where a type designer would put it.
+ACCENT_MARKS: dict[str, tuple[float, float]] = {
+    "acute": (0.24, 0.055),
+    "grave": (0.24, 0.055),
+    "circumflex": (0.24, 0.065),
+    "diaeresis": (0.24, 0.075),
+    "tilde": (0.24, 0.075),
+    "ring": (0.24, 0.040),
+}
+
+ACCENT_GAP = 0.13  # clearance between the base's height and the mark's centre
+
+# (base character, mark) for each precomposed letter this face can build.
+# Ø, Ł and ß are drawn rather than composed: they are not a base plus a mark.
+ACCENTED: dict[str, str] = {
+    "á": ("a", "acute"), "à": ("a", "grave"), "â": ("a", "circumflex"),
+    "ä": ("a", "diaeresis"), "ã": ("a", "tilde"), "å": ("a", "ring"),
+    "é": ("e", "acute"), "è": ("e", "grave"), "ê": ("e", "circumflex"),
+    "ë": ("e", "diaeresis"),
+    "í": ("i", "acute"), "ì": ("i", "grave"), "î": ("i", "circumflex"),
+    "ï": ("i", "diaeresis"),
+    "ó": ("o", "acute"), "ò": ("o", "grave"), "ô": ("o", "circumflex"),
+    "ö": ("o", "diaeresis"), "õ": ("o", "tilde"),
+    "ú": ("u", "acute"), "ù": ("u", "grave"), "û": ("u", "circumflex"),
+    "ü": ("u", "diaeresis"),
+    "ý": ("y", "acute"), "ÿ": ("y", "diaeresis"),
+    "ñ": ("n", "tilde"), "ç": ("c", "acute"),
+    "Á": ("A", "acute"), "À": ("A", "grave"), "Â": ("A", "circumflex"),
+    "Ä": ("A", "diaeresis"), "Ã": ("A", "tilde"), "Å": ("A", "ring"),
+    "É": ("E", "acute"), "È": ("E", "grave"), "Ê": ("E", "circumflex"),
+    "Ë": ("E", "diaeresis"),
+    "Í": ("I", "acute"), "Ì": ("I", "grave"), "Î": ("I", "circumflex"),
+    "Ï": ("I", "diaeresis"),
+    "Ó": ("O", "acute"), "Ò": ("O", "grave"), "Ô": ("O", "circumflex"),
+    "Ö": ("O", "diaeresis"), "Õ": ("O", "tilde"),
+    "Ú": ("U", "acute"), "Ù": ("U", "grave"), "Û": ("U", "circumflex"),
+    "Ü": ("U", "diaeresis"),
+    "Ý": ("Y", "acute"),
+    "Ñ": ("N", "tilde"),
+    # Polish and Croatian diacritics are a base with a stroke through it rather
+    # than a mark above, so they get their own small constructor below.
+}
+
+
+def _mark(kind: str, cx: float, cy: float, half: float) -> list[Path]:
+    """The accent itself, drawn above the base glyph's cap line."""
+    if kind == "acute":
+        return [[(cx - half, cy + half), (cx + half, cy - half * 0.6)]]
+    if kind == "grave":
+        return [[(cx - half, cy - half * 0.6), (cx + half, cy + half)]]
+    if kind == "circumflex":
+        return [[(cx - half, cy + half * 0.8), (cx, cy - half), (cx + half, cy + half * 0.8)]]
+    if kind == "diaeresis":
+        r = half * 0.42
+        return [
+            _ellipse(cx - half * 0.55, cy, r, r, 8),
+            _ellipse(cx + half * 0.55, cy, r, r, 8),
+        ]
+    if kind == "tilde":
+        # A sine wave with real amplitude: at 0.030 it read as a macron, which
+        # is a different accent in Portuguese and a different letter in Spanish.
+        steps = 28
+        return [
+            [
+                (
+                    cx - half + 2 * half * i / steps,
+                    cy - 0.075 * math.sin(math.pi * 2.0 * i / steps),
+                )
+                for i in range(steps + 1)
+            ]
+        ]
+    if kind == "ring":
+        return [_ellipse(cx, cy, half, half * 0.75, 14)]
+    return []
+
+
+def accented_paths(char: str) -> list[Path] | None:
+    """A base glyph with its accent composed above it, or None if unsupported."""
+    spec = ACCENTED.get(char)
+    if spec is None:
+        return None
+    base_char, mark = spec
+    base = GLYPHS.get(base_char)
+    if base is None:
+        return None
+    cx, half = ACCENT_MARKS[mark]
+    # Lowercase letters are accented over the x-height, capitals over the cap.
+    top = XT if base_char.islower() else 0.0
+    cy = top - ACCENT_GAP
+    # Drop the dot of i or j: it would collide with the accent.
+    paths = [path for path in base if not _is_dot(path, base_char)]
+    return list(paths) + _mark(mark, cx, cy, half)
+
+
+STROKED: dict[str, tuple[str, str]] = {
+    "ź": ("z", "acute"),
+    "ł": ("l", "bar"), "Ł": ("L", "bar"),
+    "ø": ("o", "slash"), "Ø": ("O", "slash"),
+    "đ": ("d", "bar"), "Đ": ("D", "bar"),
+}
+
+
+def stroked_paths(char: str) -> list[Path] | None:
+    """A base glyph with a stroke through it, for the letters accents stack."""
+    spec = STROKED.get(char)
+    if spec is None:
+        return None
+    base_char, kind = spec
+    base = GLYPHS.get(base_char)
+    if base is None:
+        return None
+    if kind == "bar":
+        return list(base) + [[(0.02, 0.46), (0.40, 0.46)]]
+    if kind == "acute":
+        # A lowercase base with an accent above, the same way ACCENTED works.
+        cx, half = ACCENT_MARKS["acute"]
+        return list(base) + _mark("acute", cx, XT - ACCENT_GAP, half)
+    # A slash runs the height of the bowl at the same angle as "/".
+    return list(base) + [[(0.48, 0.28), (0.04, 1.24)]]
+
+
+def _is_dot(path: Path, base_char: str) -> bool:
+    """True for the tittle of an i or a j, which an accent replaces.
+
+    Matched by position rather than point count: the dot is an ellipse sampled
+    into eleven points, and any letter with every point above the x-height is a
+    dot, whatever it was built from.
+    """
+    if base_char not in {"i", "j"}:
+        return False
+    # The tittle is a small closed ring: tightly bounded in both axes. Accent
+    # marks share its height but span much wider, so measuring the box tells
+    # them apart where counting points does not.
+    xs = [point[0] for point in path]
+    ys = [point[1] for point in path]
+    return (
+        max(ys) < XT
+        and (max(xs) - min(xs)) < 0.18
+        and (max(ys) - min(ys)) < 0.18
+    )
+
+
 def paths(char: str) -> list[Path]:
     """Centre-line paths for one character, case preserved."""
     if char in GLYPHS:
         return GLYPHS[char]
     if char in SUBSTITUTES:
         return GLYPHS[SUBSTITUTES[char]]
+    composed = accented_paths(char)
+    if composed is not None:
+        return composed
+    stroked = stroked_paths(char)
+    if stroked is not None:
+        return stroked
     return GLYPHS.get(char.upper(), MISSING)
 
 
@@ -329,6 +506,14 @@ def advance(char: str) -> float:
     """Em advance for one character."""
     if char in ADVANCES:
         return ADVANCES[char]
+    composed = ACCENTED.get(char)
+    if composed is not None:
+        return advance(composed[0])
+    if char == "\u00df":
+        return 0.45
+    stroked = STROKED.get(char)
+    if stroked is not None:
+        return advance(stroked[0])
     if char.islower():
         return 0.56
     return ADVANCE
@@ -344,4 +529,16 @@ def measure(text: str, size: float, tracking: float, condense: float = 1.0) -> f
 
 def covers(chars: str) -> str:
     """Characters in `chars` this face cannot draw, for a build-time check."""
-    return "".join(sorted({char for char in chars if char not in GLYPHS and not char.isspace()}))
+    return "".join(
+        sorted(
+            {
+                char
+                for char in chars
+                if char not in GLYPHS
+                and char not in SUBSTITUTES
+                and char not in ACCENTED
+                and char not in STROKED
+                and not char.isspace()
+            }
+        )
+    )

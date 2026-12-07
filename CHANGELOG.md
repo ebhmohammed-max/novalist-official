@@ -23,6 +23,7 @@ could encounter in a previously released version.
 
 ### Added
 
+- **Kindle Author Studio accent support** — the toolkit typeface composes accented Latin letters from a base glyph and a mark, so Spanish, French, Portuguese, German and Polish titles and covers set correctly instead of rendering missing-glyph boxes. Scripts it cannot draw are reported by name rather than drawn wrong.
 - **Kindle Author Studio pre-flight** — `preflight` runs every gate in order against a dated KDP policy snapshot and prints one verdict. A snapshot older than 120 days fails rather than warns, because a compliance check against stale rules is worse than none.
 - **Kindle Author Studio deliverable set** — `handoff` assembles the twelve numbered deliverables into `handoff/` with an index that marks each one ready, draft, template or missing, and refuses to invent a document for a gap.
 - **Kindle Author Studio fact ledger** — `facts` extracts every checkable claim (money, percentages, dates, quantities, measurements) from the manuscript and requires a basis, a reference and a check date for each. An unbacked claim now blocks the build and the book-quality score, instead of a self-reported checkbox.

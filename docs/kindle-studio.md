@@ -99,6 +99,13 @@ This is what the code actually does, checked from inside this sandbox.
 - **PNG only.** JPEG would need an imaging library; figures and flat covers are
   smaller and sharper as PNG anyway. A photographic cover should be exported by
   you from your own editor.
+- **The typeface covers Western Europe, not the world.** Accented Latin
+  letters are composed from a base glyph plus a mark, so Spanish, French,
+  Portuguese, German, Italian, Dutch, Swedish, Polish and Croatian titles all
+  set correctly — including ß, ł, ø and ñ. Greek, Cyrillic, Arabic and CJK are
+  not drawn, and `strokes.covers()` reports them rather than rendering boxes.
+  A book in those scripts needs a different toolchain, and the validator will
+  not stop you from trying: check the cover visually before you publish.
 - **The cover forge is a concept engine, not a designer.** It gives a first-time
   author a credible typographic cover with no licence and no AI imagery, and the
   two tests that predict cover failure. If you have any budget, the best money

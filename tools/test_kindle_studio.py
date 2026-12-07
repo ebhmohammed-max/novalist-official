@@ -79,6 +79,40 @@ class StrokeFaceTests(unittest.TestCase):
                     self.assertLess(left, 0.10)
                     self.assertLess(advance - right, 0.10)
 
+    def test_accented_letters_are_not_missing_glyphs(self):
+        """A book titled in Spanish, French or German must not render boxes."""
+        needed = "áàâäãåéèêëíìîïóòôöõúùûüýÿñçÁÀÂÄÃÅÉÈÊËÍÌÎÏÓÒÔÖÕÚÙÛÜÝÑß¿¡"
+        self.assertEqual(strokes.covers(needed), "")
+
+    def test_accent_composition_keeps_the_base_advance(self):
+        for accented, base in (("é", "e"), ("ñ", "n"), ("ü", "u")):
+            self.assertEqual(strokes.advance(accented), strokes.advance(base), accented)
+
+    def test_accent_adds_strokes_without_losing_the_base(self):
+        plain = len(strokes.paths("e"))
+        accented = len(strokes.paths("é"))
+        self.assertGreater(accented, plain)
+
+    def test_accent_does_not_keep_the_dot_of_an_i(self):
+        """ï carries a diaeresis where the tittle was, not three marks.
+
+        The tittle is a small closed ring near the cap line; the accent marks
+        are two more of the same size, so a count of marks is what distinguishes
+        a replaced dot from an added one.
+        """
+        def marks(char):
+            return [p for p in strokes.paths(char) if max(q[1] for q in p) < strokes.XT]
+
+        self.assertEqual(len(marks("i")), 1)
+        self.assertEqual(len(marks("ï")), 2)
+
+    def test_cjk_is_reported_as_unsupported_rather_than_drawn_wrong(self):
+        self.assertIn("日", strokes.covers("日本語"))
+
+    def test_stroked_letters_are_supported(self):
+        for char in "łŁøØđĐ":
+            self.assertEqual(strokes.covers(char), "", char)
+
     def test_advance_and_measure_agree(self):
         self.assertAlmostEqual(strokes.measure("abc", 100, 0), sum(
             strokes.advance(c) for c in "abc") * 100)
