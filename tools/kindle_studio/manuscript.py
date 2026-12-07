@@ -1,0 +1,274 @@
+"""Parse an author-written Markdown manuscript into a document tree.
+
+The subset is deliberately small and explicit so nothing appears in the book
+that the author did not write. Supported block forms:
+
+    {front} / {/front}       block placed in the front matter section
+    {back} / {/back}         block placed in the back matter section
+    # Heading                chapter or part heading
+    ## Heading               section heading
+    ### Heading              sub-section
+    > quote                  block quote
+    - item / * item          bullet list
+    1. item                  numbered list
+    | a | b |                table rows (a separator row of --- is required)
+    [[figure: id]]           inline figure reference
+    [[note: text]]           styled key-takeaway box
+    [[try: text]]            action-step box
+    ![alt](path)             image reference
+    ---                      scene break
+    ``` ... ```              code or preformatted block
+    plain lines              body prose
+
+Inline emphasis (bold, italic) is not interpreted: the author's typing goes in
+verbatim, and the toolkit's job is structure, not styling. That keeps the
+manuscript readable in any editor and guarantees the EPUB contains the author's
+own words.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+FIG_RE = re.compile(r"^\[\[figure:\s*([\w.\-]+)\s*\]\]$")
+NOTE_RE = re.compile(r"^\[\[(note|try):\s*(.+)\]\]$")
+IMAGE_RE = re.compile(r"^!\[([^\]]*)\]\(([^)]+)\)$")
+ORDERED_RE = re.compile(r"^(\d+)[.)]\s+(.*)$")
+BULLET_RE = re.compile(r"^[-*+]\s+(.*)$")
+SEPARATOR_CELL_RE = re.compile(r"^:?-{3,}:?$")
+
+
+class ManuscriptError(ValueError):
+    """Raised when the manuscript is structurally unusable."""
+
+
+@dataclass
+class FigureRef:
+    id: str
+
+
+@dataclass
+class ImageRef:
+    alt: str
+    path: str
+
+
+@dataclass
+class Box:
+    kind: str  # note | try
+    text: str
+
+
+@dataclass
+class Table:
+    header: list[str]
+    rows: list[list[str]]
+
+
+@dataclass
+class Chapter:
+    title: str
+    blocks: list = field(default_factory=list)
+    section: str = "body"  # front | body | back
+
+    @property
+    def figures(self) -> list[FigureRef]:
+        return [b for b in self.blocks if isinstance(b, FigureRef)]
+
+    @property
+    def word_count(self) -> int:
+        total = 0
+        for block in self.blocks:
+            if isinstance(block, tuple):
+                kind, value = block
+                if kind in {"p", "h2", "h3", "quote", "li", "ol", "note", "try", "pre"}:
+                    total += len(str(value).split())
+                elif kind == "table":
+                    table: Table = value
+                    total += sum(len(cell.split()) for cell in table.header)
+                    total += sum(len(cell.split()) for row in table.rows for cell in row)
+        return total
+
+
+@dataclass
+class Document:
+    chapters: list[Chapter]
+
+    @property
+    def front(self) -> list[Chapter]:
+        return [c for c in self.chapters if c.section == "front"]
+
+    @property
+    def body(self) -> list[Chapter]:
+        return [c for c in self.chapters if c.section == "body"]
+
+    @property
+    def back(self) -> list[Chapter]:
+        return [c for c in self.chapters if c.section == "back"]
+
+    @property
+    def word_count(self) -> int:
+        return sum(c.word_count for c in self.chapters)
+
+    @property
+    def figure_ids(self) -> list[str]:
+        return [ref.id for c in self.chapters for ref in c.figures]
+
+
+SECTION_FLIP = {"{front}": "front", "{back}": "back", "{/front}": "body", "{/back}": "body"}
+
+
+def parse(text: str) -> Document:
+    """Turn manuscript Markdown into a Document."""
+    chapters: list[Chapter] = []
+    current: Chapter | None = None
+    section = "body"
+    section_marker_seen = False
+    lines = text.splitlines()
+    index = 0
+
+    def ensure() -> Chapter:
+        """Return the chapter being written.
+
+        Content with no heading is only legal once a section marker has opened a
+        section; the marker itself is a promise that what follows belongs there.
+        """
+        nonlocal current
+        if current is None:
+            if not section_marker_seen:
+                raise ManuscriptError(
+                    "content appears before the first '# Chapter' heading; start "
+                    "manuscript.md with a heading, or open a {front} block first."
+                )
+            current = Chapter(title="", section=section)
+            chapters.append(current)
+        return current
+
+    while index < len(lines):
+        raw = lines[index]
+        line = raw.rstrip()
+        stripped = line.strip()
+        index += 1
+
+        if not stripped:
+            continue
+        if stripped in SECTION_FLIP:
+            # A section marker governs the chapters that follow it. It must
+            # never retro-assign the chapter that is already open, or the last
+            # body chapter silently becomes back matter.
+            section = SECTION_FLIP[stripped]
+            section_marker_seen = True
+            continue
+        if stripped == "[[toc]]":
+            raise ManuscriptError(
+                "the manuscript contains [[toc]]; the toolkit builds the table of "
+                "contents itself, so remove the marker."
+            )
+        if stripped.startswith("# "):
+            title = stripped[2:].strip()
+            if not title:
+                raise ManuscriptError(f"empty chapter heading on line {index}")
+            current = Chapter(title=title, section=section)
+            chapters.append(current)
+            continue
+        if stripped.startswith("## "):
+            ensure().blocks.append(("h2", stripped[3:].strip()))
+            continue
+        if stripped.startswith("### "):
+            ensure().blocks.append(("h3", stripped[4:].strip()))
+            continue
+        if stripped.startswith("```"):
+            fence = [stripped[3:].strip()]
+            while index < len(lines) and not lines[index].strip().startswith("```"):
+                fence.append(lines[index].rstrip())
+                index += 1
+            index += 1  # closing fence
+            ensure().blocks.append(("pre", "\n".join(fence)))
+            continue
+
+        figure = FIG_RE.match(stripped)
+        if figure:
+            ensure().blocks.append(FigureRef(figure.group(1)))
+            continue
+
+        note = NOTE_RE.match(stripped)
+        if note:
+            ensure().blocks.append(Box(note.group(1), note.group(2).strip()))
+            continue
+
+        image = IMAGE_RE.match(stripped)
+        if image:
+            ensure().blocks.append(ImageRef(image.group(1).strip(), image.group(2).strip()))
+            continue
+
+        if stripped.startswith("|"):
+            table_lines = [stripped]
+            while index < len(lines) and lines[index].strip().startswith("|"):
+                table_lines.append(lines[index].strip())
+                index += 1
+            ensure().blocks.append(("table", _parse_table(table_lines, index)))
+            continue
+
+        if stripped == "---":
+            ensure().blocks.append(("break", ""))
+            continue
+
+        if stripped.startswith(">"):
+            quote = [stripped.lstrip(">").strip()]
+            while index < len(lines) and lines[index].strip().startswith(">"):
+                quote.append(lines[index].strip().lstrip(">").strip())
+                index += 1
+            ensure().blocks.append(("quote", " ".join(part for part in quote if part)))
+            continue
+
+        ordered = ORDERED_RE.match(stripped)
+        if ordered:
+            ensure().blocks.append(("ol", ordered.group(2).strip()))
+            continue
+
+        bullet = BULLET_RE.match(stripped)
+        if bullet:
+            ensure().blocks.append(("li", bullet.group(1).strip()))
+            continue
+
+        ensure().blocks.append(("p", stripped))
+
+    untitled = [chapter for chapter in chapters if not chapter.title]
+    for chapter in untitled:
+        if chapter.blocks:
+            first = chapter.blocks[0]
+            detail = first[1] if isinstance(first, tuple) else type(first).__name__
+            raise ManuscriptError(
+                f"content appears before the first '# Chapter' heading (starting at "
+                f"{detail!r}); put a heading at the top of manuscript.md so the text "
+                "lands in a chapter, or place it inside a {front} block."
+            )
+        chapters.remove(chapter)
+
+    if not chapters:
+        raise ManuscriptError("no chapters found; expected at least one '# Heading'")
+    return Document(chapters=chapters)
+
+
+def _parse_table(lines: list[str], line_no: int) -> Table:
+    rows = [_split_row(line) for line in lines]
+    if len(rows) < 2 or not all(SEPARATOR_CELL_RE.match(cell) for cell in rows[1]):
+        raise ManuscriptError(
+            f"table near line {line_no} needs a separator row of --- under the header"
+        )
+    header = rows[0]
+    body = [row for row in rows[2:] if any(cell for cell in row)]
+    width = len(header)
+    for row in body:
+        if len(row) != width:
+            raise ManuscriptError(
+                f"table near line {line_no} has a row with {len(row)} cells but the "
+                f"header has {width}"
+            )
+    return Table(header=header, rows=body)
+
+
+def _split_row(line: str) -> list[str]:
+    inner = line.strip().strip("|")
+    return [cell.strip() for cell in inner.split("|")]

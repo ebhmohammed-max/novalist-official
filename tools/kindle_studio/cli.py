@@ -1,0 +1,634 @@
+#!/usr/bin/env python3
+"""kindle-studio — build a judgeable Kindle book project from the files in it.
+
+Commands, run from the repo root:
+
+    python tools/kindle_studio/cli.py doctor
+        What this machine can and cannot do for a KDP project.
+
+    python tools/kindle_studio/cli.py init --code KAS-001 --title "..." --author "..."
+        Scaffold a project under book/ with every file the pipeline reads.
+
+    python tools/kindle_studio/cli.py figures
+        Render figures/specs.json to figures/*.png and a contact sheet.
+
+    python tools/kindle_studio/cli.py cover
+        Render cover/concepts.json to cover/*.png at KDP's exact ratio.
+
+    python tools/kindle_studio/cli.py build
+        Assemble the EPUB and validate it.
+
+    python tools/kindle_studio/cli.py check
+        Validate the manuscript, figures and cover without writing an EPUB.
+
+    python tools/kindle_studio/cli.py score
+        Score the book and print the publish gate.
+
+    python tools/kindle_studio/cli.py report
+        One HTML readout of everything: build/report.html
+
+    python tools/kindle_studio/cli.py provenance --template
+        Start the authorship log; then rerun without --template to get the
+        disclosure answer sheet.
+
+Exit codes: 0 clean, 1 findings that block publishing, 2 usage error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools.kindle_studio import (  # noqa: E402
+    cover as cover_mod,
+    epub,
+    figures as figures_mod,
+    listing,
+    matter,
+    manuscript,
+    provenance,
+    report as report_mod,
+    scorecards,
+    validate,
+)
+from tools.kindle_studio.raster import png_size  # noqa: E402
+
+
+def _project(path_arg: str | None) -> Path:
+    project = Path(path_arg).resolve() if path_arg else Path.cwd() / "book"
+    if not project.exists():
+        raise SystemExit(
+            f"no project at {project}; run 'cli.py init' first or pass --project"
+        )
+    return project
+
+
+def _load_json(path: Path) -> dict:
+    if not path.exists():
+        raise SystemExit(f"missing {path}")
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        raise SystemExit(f"{path} is not valid JSON: {error}") from error
+
+
+def _meta(book: dict) -> matter.BookMeta:
+    data = book.get("book") or {}
+    return matter.BookMeta(
+        title=str(data.get("title", "")),
+        subtitle=str(data.get("subtitle", "")),
+        author=str(data.get("author", "")),
+        language=str(data.get("language", "en")),
+        book_code=str(data.get("book_code", "")),
+        edition=str(data.get("edition", "First edition")),
+        year=int(data.get("year", 0) or 0),
+        copyright_holder=str(data.get("copyright_holder", "")),
+        website=str(data.get("website", "")),
+        isbn=str(data.get("isbn", "")),
+        series_name=str(data.get("series_name", "")),
+        series_number=str(data.get("series_number", "")),
+        disclaimer=str(data.get("disclaimer", "")),
+        ai_text_disclosure=str(data.get("ai_text_disclosure", "")),
+        ai_image_disclosure=str(data.get("ai_image_disclosure", "")),
+        overrides=book.get("overrides") or {},
+    )
+
+
+def _document(project: Path):
+    manuscript_path = project / "manuscript.md"
+    if not manuscript_path.exists():
+        raise SystemExit(f"missing {manuscript_path}")
+    try:
+        return manuscript.parse(manuscript_path.read_text(encoding="utf-8"))
+    except manuscript.ManuscriptError as error:
+        raise SystemExit(f"manuscript problem: {error}") from error
+
+
+def _figure_assets(project: Path):
+    specs = _load_json(project / "figures" / "specs.json") if (project / "figures" / "specs.json").exists() else {"figures": []}
+    raw = specs.get("figures", specs if isinstance(specs, list) else [])
+    return raw
+
+
+def _render_figures(project: Path, write: bool) -> list:
+    specs = _figure_assets(project)
+    out_dir = project / "figures"
+    assets = []
+    for spec in specs:
+        try:
+            rendered = figures_mod.render(spec)
+        except figures_mod.FigureError as error:
+            raise SystemExit(f"figure problem: {error}") from error
+        slug = rendered.id.replace(".", "-")
+        if write:
+            (out_dir / f"{slug}.png").write_bytes(rendered.png)
+        caption = str(spec.get("caption", "")).strip()
+        assets.append(
+            epub.FigureAsset(
+                id=rendered.id,
+                filename=f"{slug}.png",
+                alt=rendered.alt,
+                caption=caption,
+                width=rendered.width,
+                height=rendered.height,
+                png=rendered.png,
+                kind=rendered.kind,
+                min_contrast=rendered.min_contrast,
+            )
+        )
+    return assets
+
+
+def _render_cover(project: Path, write: bool):
+    path = project / "cover" / "concepts.json"
+    if not path.exists():
+        return [], None
+    data = _load_json(path)
+    specs = data.get("concepts") if isinstance(data, dict) else data
+    try:
+        covers = cover_mod.prepare(specs)
+    except cover_mod.CoverError as error:
+        raise SystemExit(f"cover problem: {error}") from error
+    chosen = data.get("chosen") if isinstance(data, dict) else None
+    primary = covers[0].png if covers else None
+    if chosen:
+        for concept in covers:
+            if concept.concept == chosen:
+                primary = concept.png
+    if write:
+        out = project / "cover"
+        for concept in covers:
+            (out / f"{concept.concept}.png").write_bytes(concept.png)
+            (out / f"{concept.concept}-thumbnail.png").write_bytes(concept.thumbnail)
+            (out / f"{concept.concept}-grayscale.png").write_bytes(cover_mod.grayscale(concept.png))
+        if primary:
+            (out / "cover.png").write_bytes(primary)
+    return covers, primary
+
+
+def _images(project: Path) -> dict[str, bytes]:
+    folder = project / "images"
+    if not folder.exists():
+        return {}
+    result = {}
+    for item in sorted(folder.iterdir()):
+        if item.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".webp"}:
+            result[item.name] = item.read_bytes()
+    return result
+
+
+def cmd_doctor(_args) -> int:
+    import shutil
+
+    print("Kindle Author Studio capability check\n")
+    rows = [
+        ("Python", sys.version.split()[0], "required by every command"),
+        ("EPUB builder", "built in", "writes EPUB 3 with NCX, nav and alt text"),
+        ("Figure engine", "built in", "deterministic PNG diagrams, no AI imagery"),
+        ("Cover forge", "built in", "1600x2560 typographic covers plus grayscale"),
+        ("Package validator", "built in", "zip structure, manifest, links, alt text"),
+        ("Image library", "not needed" if not _has_module("PIL") else "Pillow present", "JPEG is not produced here; PNG only"),
+        ("epubcheck (Java)", shutil.which("java") or "absent", "built-in validator substitutes, with narrower scope"),
+        ("Kindle Previewer", shutil.which("kindlepreviewer") or "absent", "device QA is manual; see docs"),
+        ("pandoc", shutil.which("pandoc") or "absent", "not required"),
+        ("Amazon/KDP network", _reach("https://kdp.amazon.com"), "policy text must be pasted in by hand"),
+    ]
+    width = max(len(row[0]) for row in rows)
+    for name, status, note in rows:
+        print(f"  {name.ljust(width)}  {status:<14}  {note}")
+    print(
+        "\nNothing here claims a capability it does not have. The two gaps that matter "
+        "for a launch are epubcheck and Kindle Previewer; both are manual steps in "
+        "docs/kindle-studio.md, and the built-in validator covers the structural rules "
+        "that a bad EPUB fails on."
+    )
+    return 0
+
+
+def _has_module(name: str) -> bool:
+    try:
+        __import__(name)
+    except ImportError:
+        return False
+    return True
+
+
+def _reach(url: str) -> str:
+    """Actually fetch the URL. A TCP connect is not proof that a host answers."""
+    import urllib.error
+    import urllib.request
+
+    request = urllib.request.Request(url, headers={"User-Agent": "kindle-studio doctor"})
+    try:
+        with urllib.request.urlopen(request, timeout=6) as response:
+            return f"reachable ({response.status})"
+    except urllib.error.HTTPError as error:
+        return f"reachable ({error.code})"
+    except Exception as error:  # noqa: BLE001 - report the class, not a traceback
+        return f"blocked ({type(error).__name__})"
+
+
+def cmd_init(args) -> int:
+    project = Path(args.project).resolve() if args.project else Path.cwd() / "book"
+    if project.exists() and any(project.iterdir()) and not args.force:
+        raise SystemExit(f"{project} already has files; pass --force to scaffold anyway")
+    (project / "figures").mkdir(parents=True, exist_ok=True)
+    (project / "cover").mkdir(parents=True, exist_ok=True)
+    (project / "images").mkdir(parents=True, exist_ok=True)
+    (project / "drafts").mkdir(parents=True, exist_ok=True)
+
+    book = {
+        "book": {
+            "title": args.title or "Working Title",
+            "subtitle": "",
+            "author": args.author or "Pen Name",
+            "language": "en",
+            "book_code": args.code or "KAS-000",
+            "edition": "First edition",
+            "year": 0,
+            "copyright_holder": "",
+            "website": "",
+            "isbn": "",
+            "series_name": "",
+            "series_number": "",
+            "disclaimer": "",
+            "ai_text_disclosure": "",
+            "ai_image_disclosure": "",
+        },
+        "disclosure": {"ai_text": "", "ai_images": "", "ai_translation": ""},
+        "overrides": {},
+    }
+    (project / "book.json").write_text(json.dumps(book, indent=2) + "\n", encoding="utf-8")
+
+    book_rel = project.relative_to(ROOT) if ROOT in project.parents or project == ROOT else project
+    (project / "manuscript.md").write_text(
+        "# Start Here\n\n"
+        "This page is yours. Write it in your own words or delete it and write nothing\n"
+        "until you have something to say. The toolkit supplies structure, not prose.\n\n"
+        f"[[note: Replace this scaffold. The manuscript is the one file only you can fill.]]\n",
+        encoding="utf-8",
+    )
+    figure_spec = {
+        "figures": [
+            {
+                "id": "fig-01-method",
+                "kind": "steps",
+                "title": "The method at a glance",
+                "subtitle": "Rename the stages to match yours; delete this figure if you have none.",
+                "palette": "slate",
+                "width": 1200,
+                "alt": "A four-stage numbered sequence showing the book's method from first step to result.",
+                "caption": "Figure 1. The method, stage by stage.",
+                "items": [
+                    {"title": "Stage one", "body": "What the reader does first, in one sentence."},
+                    {"title": "Stage two", "body": "The step most people skip, and what it costs them."},
+                    {"title": "Stage three", "body": "Where the work starts to compound."},
+                    {"title": "Stage four", "body": "The finished state and how to hold it."},
+                ],
+            }
+        ]
+    }
+    (project / "figures" / "specs.json").write_text(
+        json.dumps(figure_spec, indent=2) + "\n", encoding="utf-8"
+    )
+    cover_spec = {
+        "concepts": [
+            {
+                "concept": "concept-a",
+                "layout": "bar",
+                "palette": "midnight",
+                "title_lines": ["Working", "Title"],
+                "subtitle": "What the book gives the reader, in one line",
+                "author": args.author or "Pen Name",
+                "kicker": "A practical guide",
+                "tagline": "",
+                "badge": "",
+            },
+            {
+                "concept": "concept-b",
+                "layout": "band",
+                "palette": "paper",
+                "title_lines": ["Working Title"],
+                "subtitle": "What the book gives the reader, in one line",
+                "author": args.author or "Pen Name",
+                "kicker": "A practical guide",
+            },
+            {
+                "concept": "concept-c",
+                "layout": "frame",
+                "palette": "jade",
+                "title_lines": ["Working", "Title"],
+                "subtitle": "What the book gives the reader, in one line",
+                "author": args.author or "Pen Name",
+                "kicker": "",
+            },
+        ],
+        "chosen": "",
+    }
+    (project / "cover" / "concepts.json").write_text(
+        json.dumps(cover_spec, indent=2) + "\n", encoding="utf-8"
+    )
+    scorecard = {
+        "readability_pass": False,
+        "fact_ledger_clean": False,
+        "look_inside_pass": False,
+        "packaging_pass": False,
+        "promise_pass": False,
+        "original_assets": 0,
+        "voice_profile_pass": False,
+        "concrete_detail_pass": False,
+        "original_framework": False,
+        "filler_check_pass": False,
+    }
+    (project / "scorecard.json").write_text(
+        json.dumps(scorecard, indent=2) + "\n", encoding="utf-8"
+    )
+    listing_spec = {
+        "keywords": [""] * 7,
+        "description": {
+            "hook": "",
+            "promise": "",
+            "inside": [],
+            "for_who": "",
+            "not_for": "",
+            "credibility": "",
+            "action": "",
+        },
+    }
+    (project / "listing.json").write_text(
+        json.dumps(listing_spec, indent=2) + "\n", encoding="utf-8"
+    )
+    provenance.write_template(
+        project / "provenance.csv", chapters=1, figures=["fig-01-method"]
+    )
+    print(f"Scaffolded {book_rel}")
+    print("Next: fill manuscript.md, run 'cli.py figures', then 'cli.py cover', then 'cli.py build'.")
+    return 0
+
+
+def cmd_figures(args) -> int:
+    project = _project(args.project)
+    assets = _render_figures(project, write=True)
+    for asset in assets:
+        width, height = png_size(asset.png)
+        print(f"  {asset.filename:<28} {width}x{height}  {len(asset.png) // 1024} KB")
+    print(f"\n{len(assets)} figure(s) written to {project / 'figures'}")
+    return 0
+
+
+def cmd_cover(args) -> int:
+    project = _project(args.project)
+    covers, chosen = _render_cover(project, write=True)
+    if not covers:
+        print("no cover/concepts.json; nothing rendered")
+        return 0
+    for concept in covers:
+        width, height = png_size(concept.png)
+        print(
+            f"  {concept.concept:<12} {concept.layout:<7} {concept.palette:<9} "
+            f"{width}x{height} ratio {height / width:.3f} contrast {concept.min_contrast:.1f}:1"
+        )
+    print(f"\nWrote {len(covers)} concept(s) plus grayscale copies; cover.png is the chosen one.")
+    return 0
+
+
+def cmd_build(args) -> int:
+    project = _project(args.project)
+    book = _load_json(project / "book.json")
+    document = _document(project)
+    figure_assets = _render_figures(project, write=True)
+    covers, cover_png = _render_cover(project, write=True)
+    assets = _images(project)
+
+    out = project / "build" / "book.epub"
+    result = epub.build(document, _meta(book), cover_png, figure_assets, assets, out)
+    report = validate.check_package(out)
+    print(validate.format_report(report, f"Package validation: {out.name}"))
+    for warning in result.warnings:
+        print(f"  [build] {warning}")
+    (project / "build" / "validation.txt").write_text(
+        validate.format_report(report, "Package validation"), encoding="utf-8"
+    )
+    print(f"{result.chapters} chapters, {result.words:,} words, {result.images} images")
+    return 0 if report.ok else 1
+
+
+def _load_provenance(project: Path):
+    return provenance.load(project / "provenance.csv")
+
+
+def cmd_check(args) -> int:
+    project = _project(args.project)
+    book = _load_json(project / "book.json")
+    document = _document(project)
+    figure_specs = _figure_assets(project)
+    _covers, cover_png = _render_cover(project, write=False)
+    report = validate.check_source(book, document, figure_specs, cover_png)
+    print(validate.format_report(report, "Manuscript checks"))
+    return 0 if report.ok else 1
+
+
+def cmd_score(args) -> int:
+    project = _project(args.project)
+    book = _load_json(project / "book.json")
+    document = _document(project)
+    scores = _load_json(project / "scorecard.json") if (project / "scorecard.json").exists() else {}
+    figure_assets = _render_figures(project, write=False)
+    _covers, cover_png = _render_cover(project, write=False)
+
+    package_report = validate.Report()
+    built = project / "build" / "book.epub"
+    if built.exists():
+        package_report = validate.check_package(built)
+    else:
+        package_report.error("package.absent", "no built EPUB; run 'cli.py build' first")
+
+    log = _load_provenance(project)
+    bqi = scorecards.book_quality(document, package_report, figure_assets, cover_png, scores)
+    hai = scorecards.human_authenticity(log.rows, scores)
+    licence_ok = bool((project / "LICENCES.md").exists())
+    verdict, blockers = scorecards.gate(bqi, hai, package_report, licence_ok)
+
+    print(scorecards.render(bqi))
+    print(scorecards.render(hai))
+    print(f"Publish gate: {verdict}")
+    for blocker in blockers:
+        print(f"  - {blocker}")
+    if not blockers:
+        print("  Every hard gate passed. The final submit in KDP is still yours to click.")
+    if not licence_ok:
+        print("  Note: add LICENCES.md listing every image, font and quote you did not make yourself.")
+    for error in log.errors:
+        print(f"  provenance: {error}")
+    return 0 if verdict == "PUBLISH READY" else 1
+
+
+def cmd_provenance(args) -> int:
+    project = _project(args.project)
+    path = project / "provenance.csv"
+    if args.template:
+        document = _document(project)
+        figures = [str(spec.get("id")) for spec in _figure_assets(project)]
+        provenance.write_template(path, len(document.chapters), figures)
+        print(f"Wrote {path} with a row per chapter and figure. Fill in how each was made.")
+        return 0
+    log = _load_provenance(project)
+    for error in log.errors:
+        print(f"  [provenance] {error}")
+    answers = provenance.answer_sheet(log)
+    print(provenance.render_answers(answers))
+    (project / "build").mkdir(exist_ok=True)
+    (project / "build" / "disclosure-answers.txt").write_text(
+        provenance.render_answers(answers), encoding="utf-8"
+    )
+    return 0 if not log.errors else 1
+
+
+def cmd_report(args) -> int:
+    project = _project(args.project)
+    book = _load_json(project / "book.json")
+    document = _document(project)
+    figure_assets = _render_figures(project, write=False)
+    covers, cover_png = _render_cover(project, write=False)
+    scores = _load_json(project / "scorecard.json") if (project / "scorecard.json").exists() else {}
+
+    built = project / "build" / "book.epub"
+    package_report = (
+        validate.check_package(built)
+        if built.exists()
+        else _absent_package_report()
+    )
+    source_report = validate.check_source(book, document, _figure_assets(project), cover_png)
+    log = _load_provenance(project)
+    bqi = scorecards.book_quality(document, package_report, figure_assets, cover_png, scores)
+    hai = scorecards.human_authenticity(log.rows, scores)
+    licence_ok = bool((project / "LICENCES.md").exists())
+    verdict, blockers = scorecards.gate(bqi, hai, package_report, licence_ok)
+    answers = provenance.answer_sheet(log)
+
+    listing_html = ""
+    listing_path = project / "listing.json"
+    if listing_path.exists():
+        spec = _load_json(listing_path)
+        chunks = ["<h3>Royalty scenarios</h3>"]
+        price = float(spec.get("price", 4.99) or 4.99)
+        size = built.stat().st_size / 1048576 if built.exists() else 1.0
+        chunks.append(f"<pre>{listing.price_scenarios(price, max(size, 0.1))}</pre>")
+        keywords = [str(k) for k in spec.get("keywords", [])]
+        errors, advice = listing.keyword_report(
+            str(book.get("book", {}).get("title", "")),
+            str(book.get("book", {}).get("subtitle", "")),
+            keywords,
+        )
+        chunks.append("<h3>Keyword audit</h3><ul>")
+        chunks.extend(f"<li>{item}</li>" for item in errors or ["No errors in the seven slots."])
+        chunks.extend(f"<li>{item}</li>" for item in advice)
+        chunks.append("</ul>")
+        description = spec.get("description") or {}
+        if all(str(description.get(key, "")).strip() for key in ("hook", "promise")):
+            try:
+                variants = listing.build_descriptions(description)
+            except listing.ListingError as error:
+                chunks.append(f"<p>{error}</p>")
+            else:
+                chunks.append("<h3>Description variants</h3>")
+                for variant in variants:
+                    chunks.append(
+                        f"<p><b>{variant.label}</b> · {variant.words} words · "
+                        f"{len(variant.html)} characters</p>"
+                    )
+                    if variant.problems:
+                        chunks.append("<ul>")
+                        chunks.extend(f"<li>{item}</li>" for item in variant.problems)
+                        chunks.append("</ul>")
+                    chunks.append(f"<pre>{variant.plain}</pre>")
+        else:
+            chunks.append(
+                "<p>Fill the description slots in listing.json to generate the three "
+                "description variants here.</p>"
+            )
+        listing_html = "".join(chunks)
+
+    page = report_mod.build(
+        meta=book.get("book", {}),
+        document=document,
+        figures=figure_assets,
+        cover_concepts=covers,
+        package_report=package_report,
+        source_report=source_report,
+        bqi=bqi,
+        hai=hai,
+        gate_verdict=verdict,
+        gate_blockers=blockers,
+        answers=answers,
+        listing_html=listing_html,
+        provenance_rows=len(log.rows),
+    )
+    out = project / "build" / "report.html"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(page, encoding="utf-8")
+    print(f"Wrote {out}")
+    print(f"Book Quality Index {bqi.total}/100 · Human Authenticity Index {hai.total}/100 · {verdict}")
+    return 0 if verdict == "PUBLISH READY" else 1
+
+
+def _absent_package_report() -> validate.Report:
+    report = validate.Report()
+    report.error("package.absent", "no built EPUB yet; run 'cli.py build'")
+    return report
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="kindle-studio", description=__doc__)
+    # --project is accepted before or after the command. SUPPRESS keeps the
+    # subparser from overwriting a value given before it.
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--project",
+        default=argparse.SUPPRESS,
+        help="project folder (default: ./book)",
+    )
+    parser.add_argument("--project", default=None, help="project folder (default: ./book)")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("doctor", help="report what this machine can do")
+
+    init = sub.add_parser("init", help="scaffold a project", parents=[common])
+    init.add_argument("--code", help="book code, for example KAS-001")
+    init.add_argument("--title", help="working title")
+    init.add_argument("--author", help="pen name")
+    init.add_argument("--force", action="store_true", help="write into a non-empty folder")
+
+    sub.add_parser("figures", parents=[common], help="render figure specs to PNG")
+    sub.add_parser("cover", parents=[common], help="render cover concepts to PNG")
+    sub.add_parser("build", parents=[common], help="assemble and validate the EPUB")
+    sub.add_parser("check", parents=[common], help="validate the manuscript without building")
+    sub.add_parser("score", parents=[common], help="score the book and print the publish gate")
+    sub.add_parser("report", parents=[common], help="write build/report.html")
+
+    prov = sub.add_parser("provenance", parents=[common], help="authorship log and disclosure answers")
+    prov.add_argument("--template", action="store_true", help="rewrite provenance.csv as a template")
+
+    args = parser.parse_args(argv)
+    handlers = {
+        "doctor": cmd_doctor,
+        "init": cmd_init,
+        "figures": cmd_figures,
+        "cover": cmd_cover,
+        "build": cmd_build,
+        "check": cmd_check,
+        "score": cmd_score,
+        "report": cmd_report,
+        "provenance": cmd_provenance,
+    }
+    return handlers[args.command](args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

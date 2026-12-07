@@ -1,0 +1,930 @@
+"""Tests for the Kindle Author Studio toolkit.
+
+Run from the repo root:
+
+    python -m unittest tools/test_kindle_studio.py
+    python tools/test_kindle_studio.py -v
+"""
+
+from __future__ import annotations
+
+import json
+import struct
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools.kindle_studio import (  # noqa: E402
+    cover,
+    epub,
+    figures,
+    listing,
+    manuscript,
+    matter,
+    provenance,
+    scorecards,
+    strokes,
+    validate,
+)
+from tools.kindle_studio.raster import Canvas, contrast_ratio, hex_rgb, mix  # noqa: E402
+
+GOOD_ALT = "A four-stage sequence showing the method from its first step to its last."
+
+
+# ── stroke face ───────────────────────────────────────────────────────────────
+
+
+class StrokeFaceTests(unittest.TestCase):
+    def test_every_character_a_book_needs_has_a_glyph(self):
+        needed = (
+            "abcdefghijklmnopqrstuvwxyz"
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+            "0123456789 .,;:!?'\"-_()/&+*"
+        )
+        self.assertEqual(strokes.covers(needed), "")
+
+    def test_rare_symbols_are_reported_not_crashed(self):
+        self.assertEqual(strokes.covers("$%"), "$%")
+        self.assertEqual(strokes.paths("$"), strokes.MISSING)
+
+    def test_paths_are_pairs_of_floats(self):
+        for char, paths in strokes.GLYPHS.items():
+            for path in paths:
+                for point in path:
+                    self.assertEqual(len(point), 2, f"{char!r} has a bad point {point!r}")
+                    for value in point:
+                        self.assertIsInstance(value, float)
+
+    def test_unknown_character_falls_back_instead_of_crashing(self):
+        self.assertEqual(strokes.paths("\u2603"), strokes.MISSING)
+
+    def test_lowercase_is_not_uppercased(self):
+        self.assertNotEqual(strokes.paths("a"), strokes.paths("A"))
+
+    def test_measure_scales_linearly(self):
+        small = strokes.measure("Kitchen", 10, 0.02)
+        large = strokes.measure("Kitchen", 20, 0.02)
+        self.assertGreater(large, small)
+        self.assertAlmostEqual(large / small, 2.0, places=2)
+
+    def test_measure_of_empty_string_is_zero(self):
+        self.assertEqual(strokes.measure("", 20, 0.05), 0.0)
+
+    def test_narrow_advances_are_narrower(self):
+        self.assertLess(strokes.advance("i"), strokes.advance("m"))
+
+    def test_fit_refuses_an_unfittable_cover(self):
+        with self.assertRaises(cover.CoverError):
+            cover._title_geometry(["W" * 40], 400)
+
+
+# ── raster ────────────────────────────────────────────────────────────────────
+
+
+class RasterTests(unittest.TestCase):
+    def test_hex_colour_accepts_short_and_long_forms(self):
+        self.assertEqual(hex_rgb("#fff"), (255, 255, 255))
+        self.assertEqual(hex_rgb("1f4e79"), (31, 78, 121))
+
+    def test_hex_colour_rejects_nonsense(self):
+        with self.assertRaises(ValueError):
+            hex_rgb("#12345")
+
+    def test_png_header_is_correct(self):
+        canvas = Canvas(20, 10, background=(10, 20, 30), scale=1)
+        data = canvas.to_png()
+        self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(struct.unpack(">II", data[16:24]), (20, 10))
+
+    def test_drawing_changes_pixels(self):
+        canvas = Canvas(10, 10, background=(255, 255, 255), scale=1)
+        canvas.rect(2, 2, 4, 4, (0, 0, 0))
+        out = canvas.downsample()[2]
+        self.assertEqual(out[(5 * 10 + 5) * 3 : (5 * 10 + 5) * 3 + 3], bytes((0, 0, 0)))
+
+    def test_display_text_advances_the_cursor(self):
+        canvas = Canvas(400, 100, background=(255, 255, 255), scale=1)
+        advance = canvas.display_text(10, 80, "Hello world", 40, (0, 0, 0))
+        self.assertGreater(advance, 40)
+        self.assertAlmostEqual(advance, canvas.display_width("Hello world", 40), places=4)
+
+    def test_contrast_ratio_bounds(self):
+        self.assertAlmostEqual(contrast_ratio((0, 0, 0), (255, 255, 255)), 21.0, places=1)
+        self.assertAlmostEqual(contrast_ratio((9, 9, 9), (9, 9, 9)), 1.0, places=2)
+
+    def test_mix_endpoints(self):
+        self.assertEqual(mix((0, 0, 0), (10, 10, 10), 0), (0, 0, 0))
+        self.assertEqual(mix((0, 0, 0), (10, 10, 10), 1), (10, 10, 10))
+
+
+# ── figures ───────────────────────────────────────────────────────────────────
+
+
+class FigureTests(unittest.TestCase):
+    def test_steps_figure_renders(self):
+        figure = figures.render(
+            {
+                "id": "f1",
+                "kind": "steps",
+                "title": "Four stages",
+                "alt": GOOD_ALT,
+                "items": [{"title": "One"}, {"title": "Two"}],
+            }
+        )
+        self.assertEqual((figure.width, figure.height), (1200, figure.height))
+        self.assertGreater(figure.height, 200)
+
+    def test_alt_text_is_required(self):
+        with self.assertRaises(figures.FigureError) as raised:
+            figures.render({"id": "f1", "kind": "callout", "statement": "Hi", "alt": "short"})
+        self.assertIn("alt", str(raised.exception))
+
+    def test_unknown_kind_is_rejected(self):
+        with self.assertRaises(figures.FigureError):
+            figures.render({"id": "f", "kind": "pie", "alt": GOOD_ALT})
+
+    def test_unknown_palette_is_rejected(self):
+        with self.assertRaises(figures.FigureError):
+            figures.render(
+                {"id": "f", "kind": "callout", "statement": "x", "alt": GOOD_ALT, "palette": "neon"}
+            )
+
+    def test_too_many_steps_is_rejected(self):
+        with self.assertRaises(figures.FigureError):
+            figures.render(
+                {
+                    "id": "f",
+                    "kind": "steps",
+                    "alt": GOOD_ALT,
+                    "items": [{"title": str(i)} for i in range(9)],
+                }
+            )
+
+    def test_matrix_rejects_ragged_rows(self):
+        with self.assertRaises(figures.FigureError):
+            figures.render(
+                {
+                    "id": "f",
+                    "kind": "matrix",
+                    "alt": GOOD_ALT,
+                    "columns": ["A", "B"],
+                    "rows": [["1", "2"], ["3"]],
+                }
+            )
+
+    def test_matrix_caps_columns(self):
+        with self.assertRaises(figures.FigureError):
+            figures.render(
+                {
+                    "id": "f",
+                    "kind": "matrix",
+                    "alt": GOOD_ALT,
+                    "columns": list("ABCDEF"),
+                    "rows": [list("123456")],
+                }
+            )
+
+    def test_low_contrast_is_refused(self):
+        # Ink and ground are the same colour, so the contrast guard must fire.
+        with self.assertRaises(figures.FigureError) as raised:
+            figures.render(
+                {
+                    "id": "f",
+                    "kind": "callout",
+                    "statement": "low contrast",
+                    "alt": GOOD_ALT,
+                    "palette": "slate",
+                    "background": "#14181d",
+                }
+            )
+        self.assertIn("contrast", str(raised.exception))
+
+    def test_title_too_wide_is_refused(self):
+        with self.assertRaises(figures.FigureError):
+            figures.render(
+                {
+                    "id": "f",
+                    "kind": "callout",
+                    "statement": "x",
+                    "alt": GOOD_ALT,
+                    "title": "A" * 120,
+                    "width": 600,
+                }
+            )
+
+    def test_every_kind_renders(self):
+        common = {"id": "k", "alt": GOOD_ALT, "title": "Title"}
+        specs = [
+            dict(common, kind="steps", items=[{"title": "a"}, {"title": "b"}]),
+            dict(common, kind="flow", items=[{"title": "a"}, {"title": "b"}]),
+            dict(common, kind="compare", items=[{"left": "a", "right": "b"}]),
+            dict(common, kind="matrix", columns=["a", "b"], rows=[["1", "2"]]),
+            dict(common, kind="callout", statement="Say it plainly."),
+            dict(common, kind="cycle", items=[{"title": "a"}, {"title": "b"}, {"title": "c"}]),
+        ]
+        for spec in specs:
+            figure = figures.render(spec)
+            self.assertGreater(len(figure.png), 500, spec["kind"])
+
+    def test_every_palette_renders(self):
+        for palette in figures.PALETTES:
+            figure = figures.render(
+                {"id": palette, "kind": "callout", "statement": "Check", "alt": GOOD_ALT, "palette": palette}
+            )
+            self.assertGreater(figure.min_contrast, 4.4)
+
+
+# ── cover ────────────────────────────────────────────────────────────────────
+
+
+class CoverTests(unittest.TestCase):
+    def spec(self, **overrides):
+        base = {
+            "concept": "c1",
+            "layout": "bar",
+            "palette": "midnight",
+            "title_lines": ["Quiet", "Kitchen"],
+            "author": "Ada Fenwick",
+        }
+        base.update(overrides)
+        return base
+
+    def test_cover_is_exactly_1600_by_2560(self):
+        result = cover.prepare([self.spec()])[0]
+        self.assertEqual(struct.unpack(">II", result.png[16:24]), (1600, 2560))
+
+    def test_thumbnail_is_100_px_wide(self):
+        result = cover.prepare([self.spec()])[0]
+        self.assertEqual(struct.unpack(">II", result.thumbnail[16:24]), (100, 160))
+
+    def test_grayscale_output_has_equal_channels(self):
+        png = cover.grayscale(cover.prepare([self.spec()])[0].png)
+        import zlib
+
+        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+        width, height = struct.unpack(">II", png[16:24])
+        pos, idat = 8, bytearray()
+        while pos < len(png):
+            length = struct.unpack(">I", png[pos : pos + 4])[0]
+            if png[pos + 4 : pos + 8] == b"IDAT":
+                idat += png[pos + 8 : pos + 8 + length]
+            pos += 12 + length
+        raw = zlib.decompress(bytes(idat))
+        stride = width * 3
+        line = raw[1 : 1 + stride]
+        for x in range(0, 60, 3):
+            self.assertEqual(line[x], line[x + 1])
+            self.assertEqual(line[x + 1], line[x + 2])
+
+    def test_missing_author_is_refused(self):
+        with self.assertRaises(cover.CoverError):
+            cover.prepare([self.spec(author="")])
+
+    def test_long_title_line_is_refused(self):
+        with self.assertRaises(cover.CoverError):
+            cover.prepare([self.spec(title_lines=["A" * 30])])
+
+    def test_unknown_layout_is_refused(self):
+        with self.assertRaises(cover.CoverError):
+            cover.prepare([self.spec(layout="spiral")])
+
+    def test_all_layouts_render(self):
+        for layout in cover.LAYOUTS:
+            result = cover.prepare([self.spec(layout=layout)])[0]
+            self.assertGreater(result.min_contrast, 4.4, layout)
+
+
+# ── manuscript ───────────────────────────────────────────────────────────────
+
+
+class ManuscriptTests(unittest.TestCase):
+    def test_sections_and_blocks(self):
+        document = manuscript.parse(
+            "{front}\n# Start Here\nFront body.\n{/front}\n"
+            "# Chapter One\nA paragraph.\n"
+            "## Section\n- one\n- two\n"
+            "1. first\n"
+            "> quote\n"
+            "| a | b |\n| --- | --- |\n| 1 | 2 |\n"
+            "[[figure: fig-1]]\n[[note: remember]]\n[[try: do it]]\n"
+            "---\n"
+            "```\ncode\n```\n"
+            "{back}\n# Thanks\nBack body.\n"
+        )
+        self.assertEqual([c.title for c in document.front], ["Start Here"])
+        self.assertEqual([c.title for c in document.body], ["Chapter One"])
+        self.assertEqual([c.title for c in document.back], ["Thanks"])
+        kinds = [b[0] if isinstance(b, tuple) else type(b).__name__ for b in document.body[0].blocks]
+        self.assertIn("h2", kinds)
+        self.assertIn("li", kinds)
+        self.assertIn("ol", kinds)
+        self.assertIn("quote", kinds)
+        self.assertIn("table", kinds)
+        self.assertIn("FigureRef", kinds)
+        self.assertIn("Box", kinds)
+        self.assertIn("break", kinds)
+        self.assertIn("pre", kinds)
+
+    def test_prose_before_a_heading_is_an_error(self):
+        with self.assertRaises(manuscript.ManuscriptError):
+            manuscript.parse("loose prose\n# Chapter\nbody\n")
+
+    def test_empty_manuscript_is_an_error(self):
+        with self.assertRaises(manuscript.ManuscriptError):
+            manuscript.parse("   \n\n")
+
+    def test_table_without_separator_is_an_error(self):
+        with self.assertRaises(manuscript.ManuscriptError):
+            manuscript.parse("# C\n| a | b |\n| 1 | 2 |\n")
+
+    def test_ragged_table_is_an_error(self):
+        with self.assertRaises(manuscript.ManuscriptError):
+            manuscript.parse("# C\n| a | b |\n| --- | --- |\n| 1 |\n")
+
+    def test_toc_marker_is_rejected(self):
+        with self.assertRaises(manuscript.ManuscriptError):
+            manuscript.parse("# C\n[[toc]]\n")
+
+    def test_word_count_ignores_markup(self):
+        document = manuscript.parse("# C\none two three\n[[figure: f1]]\n")
+        self.assertEqual(document.body[0].word_count, 3)
+
+
+# ── epub ────────────────────────────────────────────────────────────────────
+
+
+class EpubTests(unittest.TestCase):
+    def build(self, directory: Path, **overrides):
+        document = manuscript.parse(
+            "{front}\n# Start Here\nHow to read this.\n{/front}\n"
+            "# One\nFirst body paragraph, long enough to be prose.\n"
+            "[[figure: fig-1]]\n[[note: a key idea]]\n"
+            "# Two\nSecond body paragraph.\n"
+            "{back}\n# Thanks\nBack matter.\n"
+        )
+        meta = matter.BookMeta(
+            title="Test Book", subtitle="A subtitle", author="Pen Name", book_code="T-1"
+        )
+        figure = epub.FigureAsset(
+            id="fig-1",
+            filename="fig-1.png",
+            alt=GOOD_ALT,
+            caption="Figure 1.",
+            width=1200,
+            height=400,
+            png=Canvas(1200, 400, background=(255, 255, 255), scale=1).to_png(),
+        )
+        cover_png = Canvas(1600, 2560, background=(20, 20, 20), scale=1).to_png()
+        data = dict(
+            document=document,
+            meta=meta,
+            cover_png=cover_png if overrides.pop("with_cover", True) else None,
+            figures=[figure],
+            assets={},
+        )
+        data.update(overrides)
+        out = directory / "book.epub"
+        return epub.build(out_path=out, **data), out
+
+    def test_build_validates_clean(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result, out = self.build(Path(tmp))
+            report = validate.check_package(out)
+            self.assertTrue(report.ok, validate.format_report(report, "found"))
+            self.assertEqual(result.chapters, 4)
+
+    def test_mimetype_is_first_and_stored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _result, out = self.build(Path(tmp))
+            with zipfile.ZipFile(out) as archive:
+                first = archive.infolist()[0]
+                self.assertEqual(first.filename, "mimetype")
+                self.assertEqual(first.compress_type, zipfile.ZIP_STORED)
+
+    def test_toc_links_reach_every_chapter_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _result, out = self.build(Path(tmp))
+            with zipfile.ZipFile(out) as archive:
+                front = archive.read("OEBPS/text/frontmatter.xhtml").decode()
+                names = set(archive.namelist())
+            for href in ("c000.xhtml", "c001.xhtml", "c002.xhtml", "c003.xhtml"):
+                self.assertIn(f'href="{href}"', front)
+                self.assertIn(f"OEBPS/text/{href}", names)
+
+    def test_no_duplicate_spine_entries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _result, out = self.build(Path(tmp))
+            with zipfile.ZipFile(out) as archive:
+                opf = archive.read("OEBPS/content.opf").decode()
+            ids = [line.split('"')[1] for line in opf.splitlines() if "itemref" in line]
+            self.assertEqual(len(ids), len(set(ids)))
+
+    def test_images_are_referenced_from_the_text_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _result, out = self.build(Path(tmp))
+            with zipfile.ZipFile(out) as archive:
+                chapter = archive.read("OEBPS/text/c001.xhtml").decode()
+            self.assertIn('src="../images/fig-1.png"', chapter)
+
+    def test_cover_metadata_is_present(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _result, out = self.build(Path(tmp))
+            with zipfile.ZipFile(out) as archive:
+                opf = archive.read("OEBPS/content.opf").decode()
+            self.assertIn('properties="cover-image"', opf)
+            self.assertIn('<meta name="cover" content="cover-image"/>', opf)
+
+    def test_build_without_a_cover_still_validates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _result, out = self.build(Path(tmp), with_cover=False)
+            self.assertTrue(validate.check_package(out).ok)
+
+    def test_unresolved_figure_is_reported_as_a_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result, _out = self.build(Path(tmp), figures=[])
+            self.assertTrue(any("no spec" in w for w in result.warnings))
+
+    def test_escaping_protects_special_characters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            document = manuscript.parse("# A & B <tag>\nBody with <angle> & ampersand.\n")
+            meta = matter.BookMeta(title="T & T", author="A", book_code="X")
+            out = Path(tmp) / "x.epub"
+            epub.build(document, meta, None, [], {}, out)
+            with zipfile.ZipFile(out) as archive:
+                chapter = archive.read("OEBPS/text/c000.xhtml").decode()
+            self.assertIn("A &amp; B &lt;tag&gt;", chapter)
+
+
+# ── validator ───────────────────────────────────────────────────────────────
+
+
+class ValidatorTests(unittest.TestCase):
+    def make_epub(self, directory: Path, mutate=None) -> Path:
+        path = directory / "tiny.epub"
+        files = {
+            "mimetype": b"application/epub+zip",
+            "META-INF/container.xml": (
+                b'<?xml version="1.0"?><container><rootfiles>'
+                b'<rootfile full-path="OEBPS/content.opf"/></rootfiles></container>'
+            ),
+            "OEBPS/content.opf": (
+                b'<?xml version="1.0"?><package version="3.0"><metadata/>'
+                b'<manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" '
+                b'properties="nav"/><item id="ncx" href="toc.ncx" '
+                b'media-type="application/x-dtbncx+xml"/></manifest>'
+                b'<spine><itemref idref="nav"/></spine></package>'
+            ),
+            "OEBPS/nav.xhtml": b"<html><body><p>nav</p></body></html>",
+            "OEBPS/toc.ncx": b"<ncx/>",
+        }
+        if mutate:
+            mutate(files)
+        with zipfile.ZipFile(path, "w") as archive:
+            for name, data in files.items():
+                info = zipfile.ZipInfo(name)
+                info.compress_type = (
+                    zipfile.ZIP_STORED if name == "mimetype" else zipfile.ZIP_DEFLATED
+                )
+                archive.writestr(info, data)
+        return path
+
+    def test_clean_package_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = validate.check_package(self.make_epub(Path(tmp)))
+            self.assertTrue(report.ok, validate.format_report(report, "x"))
+
+    def test_missing_mimetype_first_is_an_error(self):
+        def mutate(files):
+            files.pop("mimetype")
+            files["mimetype"] = b"application/epub+zip"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.make_epub(Path(tmp), mutate)
+            report = validate.check_package(path)
+            self.assertFalse(report.ok)
+            self.assertTrue(any(f.code == "package.mimetype-first" for f in report.errors))
+
+    def test_wrong_mimetype_body_is_an_error(self):
+        def mutate(files):
+            files["mimetype"] = b"text/plain"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            report = validate.check_package(self.make_epub(Path(tmp), mutate))
+            self.assertTrue(any(f.code == "package.mimetype-body" for f in report.errors))
+
+    def test_manifest_item_missing_from_archive_is_an_error(self):
+        def mutate(files):
+            files.pop("OEBPS/toc.ncx")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            report = validate.check_package(self.make_epub(Path(tmp), mutate))
+            self.assertTrue(any(f.code == "package.manifest-missing" for f in report.errors))
+
+    def test_image_without_alt_is_an_error(self):
+        def mutate(files):
+            files["OEBPS/nav.xhtml"] = b'<html><body><img src="a.png"/></body></html>'
+            files["OEBPS/a.png"] = b"x"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            report = validate.check_package(self.make_epub(Path(tmp), mutate))
+            self.assertTrue(any(f.code == "accessibility.alt" for f in report.errors))
+
+    def test_missing_file_is_reported(self):
+        report = validate.check_package(Path("/nonexistent/book.epub"))
+        self.assertFalse(report.ok)
+
+    def test_not_a_zip_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bad.epub"
+            path.write_text("not a zip")
+            report = validate.check_package(path)
+            self.assertTrue(any(f.code == "package.zip" for f in report.errors))
+
+    def test_fragment_links_are_checked_inside_the_document(self):
+        def mutate(files):
+            files["OEBPS/nav.xhtml"] = b'<html><body><a href="#nowhere">x</a></body></html>'
+
+        with tempfile.TemporaryDirectory() as tmp:
+            report = validate.check_package(self.make_epub(Path(tmp), mutate))
+            self.assertTrue(any(f.code == "package.link-broken" for f in report.errors))
+
+    def test_verdicts(self):
+        report = validate.Report()
+        self.assertEqual(report.verdict(), "PASS")
+        report.warning("x", "careful")
+        self.assertEqual(report.verdict(), "PASS WITH FIXES")
+        report.error("y", "broken")
+        self.assertEqual(report.verdict(), "FAIL")
+
+
+# ── matter ──────────────────────────────────────────────────────────────────
+
+
+class MatterTests(unittest.TestCase):
+    def test_year_defaults_to_now(self):
+        import datetime
+
+        meta = matter.BookMeta(title="T", author="A")
+        self.assertEqual(meta.year, datetime.date.today().year)
+
+    def test_copyright_holder_defaults_to_author(self):
+        self.assertEqual(matter.BookMeta(title="T", author="A").copyright_holder, "A")
+
+    def test_copyright_page_includes_the_holder(self):
+        page = matter.copyright_page(matter.BookMeta(title="T", author="A"))
+        self.assertIn("All rights reserved", page)
+        self.assertIn("A", page)
+
+    def test_override_replaces_generated_text(self):
+        meta = matter.BookMeta(title="T", author="A", overrides={"copyright": "My own page."})
+        self.assertEqual(matter.copyright_page(meta), "My own page.")
+
+    def test_blank_override_is_ignored(self):
+        meta = matter.BookMeta(title="T", author="A", overrides={"copyright": "   "})
+        self.assertIn("All rights reserved", matter.copyright_page(meta))
+
+    def test_disclosure_lines_appear_on_the_copyright_page(self):
+        meta = matter.BookMeta(
+            title="T",
+            author="A",
+            ai_text_disclosure="Text: no AI-generated content.",
+            ai_image_disclosure="Images: drawn by code.",
+        )
+        page = matter.copyright_page(meta)
+        self.assertIn("no AI-generated content", page)
+        self.assertIn("drawn by code", page)
+
+
+# ── provenance and disclosure ───────────────────────────────────────────────
+
+
+class ProvenanceTests(unittest.TestCase):
+    def write(self, directory: Path, rows: list[dict]) -> Path:
+        import csv
+
+        path = directory / "provenance.csv"
+        with path.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=provenance.COLUMNS)
+            writer.writeheader()
+            for row in rows:
+                writer.writerow(row)
+        return path
+
+    def row(self, component="chapter 1", created_by="author", involvement="ai-assisted: editing suggestions",
+            decision="No disclosure"):
+        return {
+            "component": component,
+            "created_by": created_by,
+            "how": "typed from my own notes",
+            "date": "2026-12-01",
+            "evidence": "drafts/ch01.md",
+            "ai_involvement": involvement,
+            "disclosure_decision": decision,
+        }
+
+    def test_author_written_text_is_not_disclosed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = provenance.load(self.write(Path(tmp), [self.row()]))
+            answers = provenance.answer_sheet(log)
+            self.assertEqual(answers["ai_text"][0], "No")
+            self.assertIn("AI-assisted", answers["ai_text"][1])
+
+    def test_ai_generated_text_must_be_disclosed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = provenance.load(
+                self.write(Path(tmp), [self.row(involvement="ai-generated")])
+            )
+            answers = provenance.answer_sheet(log)
+            self.assertEqual(answers["ai_text"][0], "Yes")
+
+    def test_ai_generated_image_must_be_disclosed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = provenance.load(
+                self.write(
+                    Path(tmp),
+                    [self.row(component="cover art", created_by="ai tool", involvement="ai-generated")],
+                )
+            )
+            self.assertEqual(provenance.answer_sheet(log)["ai_images"][0], "Yes")
+
+    def test_code_drawn_figures_need_no_disclosure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = provenance.load(
+                self.write(
+                    Path(tmp),
+                    [self.row(component="figure: f1", created_by="deterministic tool", involvement="none")],
+                )
+            )
+            self.assertEqual(provenance.answer_sheet(log)["ai_images"][0], "No")
+
+    def test_bad_created_by_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = provenance.load(self.write(Path(tmp), [self.row(created_by="someone")]))
+            self.assertTrue(any("created_by" in error for error in log.errors))
+
+    def test_empty_decision_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = provenance.load(self.write(Path(tmp), [self.row(decision="")]))
+            self.assertTrue(any("disclosure_decision" in error for error in log.errors))
+
+    def test_template_has_a_row_per_component(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "p.csv"
+            provenance.write_template(path, chapters=3, figures=["f1", "f2"])
+            log = provenance.load(path)
+            self.assertEqual(len(log.rows), 6)
+            self.assertEqual(log.errors, [])
+
+
+# ── scorecards and gate ─────────────────────────────────────────────────────
+
+
+class ScorecardTests(unittest.TestCase):
+    def test_scores_are_clamped(self):
+        card = scorecards.Scorecard("t")
+        card.add("x", 99, 10, "e")
+        self.assertEqual(card.total, 10)
+        card.add("y", -5, 10, "e")
+        self.assertEqual(card.total, 10)
+
+    def test_weakest_is_ordered_by_share(self):
+        card = scorecards.Scorecard("t")
+        card.add("high", 10, 10, "")
+        card.add("low", 1, 10, "")
+        card.add("mid", 5, 10, "")
+        self.assertEqual([c.name for c in card.weakest(2)], ["low", "mid"])
+
+    def test_gate_blocks_a_low_score(self):
+        bqi = scorecards.Scorecard("b")
+        bqi.add("x", 50, 100, "")
+        hai = scorecards.Scorecard("h")
+        hai.add("v", 100, 100, "")
+        verdict, blockers = scorecards.gate(bqi, hai, validate.Report(), True)
+        self.assertEqual(verdict, "NOT READY")
+        self.assertTrue(any("below the 90 gate" in b for b in blockers))
+
+    def test_gate_blocks_a_single_weak_criterion(self):
+        bqi = scorecards.Scorecard("b")
+        bqi.add("strong", 90, 90, "")
+        bqi.add("weak", 1, 10, "")
+        hai = scorecards.Scorecard("h")
+        hai.add("v", 100, 100, "")
+        _verdict, blockers = scorecards.gate(bqi, hai, validate.Report(), True)
+        self.assertTrue(any("under 70%" in b for b in blockers))
+
+    def test_gate_blocks_a_failing_package(self):
+        bqi = scorecards.Scorecard("b")
+        bqi.add("x", 100, 100, "")
+        hai = scorecards.Scorecard("h")
+        hai.add("v", 100, 100, "")
+        report = validate.Report()
+        report.error("e", "broken")
+        verdict, blockers = scorecards.gate(bqi, hai, report, True)
+        self.assertEqual(verdict, "NOT READY")
+        self.assertTrue(any("validation" in b for b in blockers))
+
+    def test_gate_blocks_a_missing_licence_log(self):
+        bqi = scorecards.Scorecard("b")
+        bqi.add("x", 100, 100, "")
+        hai = scorecards.Scorecard("h")
+        hai.add("v", 100, 100, "")
+        _verdict, blockers = scorecards.gate(bqi, hai, validate.Report(), False)
+        self.assertTrue(any("licence" in b for b in blockers))
+
+    def test_gate_passes_when_everything_is_clean(self):
+        bqi = scorecards.Scorecard("b")
+        bqi.add("x", 100, 100, "")
+        hai = scorecards.Scorecard("h")
+        hai.add("v", 100, 100, "")
+        verdict, blockers = scorecards.gate(bqi, hai, validate.Report(), True)
+        self.assertEqual(verdict, "PUBLISH READY")
+        self.assertEqual(blockers, [])
+
+    def test_authenticity_rewards_author_written_components(self):
+        from tools.kindle_studio.provenance import Row
+
+        def row(created_by, involvement="none"):
+            return Row(
+                component="chapter 1",
+                created_by=created_by,
+                how="",
+                date="",
+                evidence="",
+                ai_involvement=involvement,
+                disclosure_decision="No disclosure",
+            )
+
+        authored = scorecards.human_authenticity(
+            [row("author"), row("author")], {"original_assets": 5}
+        )
+        generated = scorecards.human_authenticity(
+            [row("ai tool", "ai-generated"), row("ai tool", "ai-generated")],
+            {"original_assets": 5},
+        )
+        self.assertGreater(authored.total, generated.total)
+
+
+# ── listing kit ─────────────────────────────────────────────────────────────
+
+
+class ListingTests(unittest.TestCase):
+    def slots(self, **overrides):
+        base = {
+            "hook": "You plan dinner, then cook something else.",
+            "promise": "A shorter, calmer way to cook on a weeknight.",
+            "inside": ["Four decisions that remove work", "The one-pan rule"],
+            "for_who": "People who cook four nights a week and are tired of it.",
+            "not_for": "Anyone looking for recipes.",
+            "credibility": "Written after a year of measuring my own cooking.",
+            "action": "Start with chapter one tonight.",
+        }
+        base.update(overrides)
+        return base
+
+    def test_three_variants_are_built(self):
+        variants = listing.build_descriptions(self.slots())
+        self.assertEqual(len(variants), 3)
+        self.assertEqual(len({v.label for v in variants}), 3)
+
+    def test_variants_share_the_author_claims(self):
+        for variant in listing.build_descriptions(self.slots()):
+            self.assertIn("one-pan rule", variant.plain.lower())
+
+    def test_missing_slot_is_an_error(self):
+        with self.assertRaises(listing.ListingError):
+            listing.build_descriptions(self.slots(hook=""))
+
+    def test_empty_bullet_list_is_an_error(self):
+        with self.assertRaises(listing.ListingError):
+            listing.build_descriptions(self.slots(inside=[]))
+
+    def test_banned_claims_are_flagged(self):
+        problems = listing.audit_text("The guaranteed bestseller method")
+        self.assertTrue(any("guaranteed" in p for p in problems))
+        self.assertTrue(any("bestseller" in p for p in problems))
+
+    def test_incentivised_review_language_is_flagged(self):
+        problems = listing.audit_text("Get a free copy in exchange for a review")
+        self.assertTrue(any("review" in p for p in problems))
+
+    def test_over_limit_description_is_flagged(self):
+        variants = listing.build_descriptions(
+            self.slots(hook="word " * 700, inside=["also " * 700])
+        )
+        self.assertTrue(any("limit" in p for v in variants for p in v.problems))
+
+    def test_keyword_slot_count(self):
+        errors, _advice = listing.keyword_report("Title", "", ["a b"] * 8)
+        self.assertTrue(any("seven" in e for e in errors))
+
+    def test_keyword_trademark_words_are_errors(self):
+        errors, _advice = listing.keyword_report("T", "", ["kindle romance"])
+        self.assertTrue(any("kindle" in e.lower() for e in errors))
+
+    def test_keyword_duplicates_are_errors(self):
+        errors, _advice = listing.keyword_report("T", "", ["cooking", "cooking"])
+        self.assertTrue(any("duplicate" in e for e in errors))
+
+    def test_keyword_comma_is_an_error(self):
+        errors, _advice = listing.keyword_report("T", "", ["cooking, quiet"])
+        self.assertTrue(any("comma" in e for e in errors))
+
+    def test_title_repetition_is_advice_not_an_error(self):
+        errors, advice = listing.keyword_report("Quiet Kitchen", "", ["quiet kitchen"])
+        self.assertEqual(errors, [])
+        self.assertTrue(any("already in the title" in a for a in advice))
+
+    def test_royalty_band(self):
+        inside = listing.royalty(4.99, 2.0, 70)
+        self.assertTrue(inside.eligible)
+        self.assertAlmostEqual(inside.list_royalty, 3.49, places=2)
+        low = listing.royalty(0.99, 2.0, 70)
+        self.assertFalse(low.eligible)
+        self.assertIn("band", low.note)
+
+    def test_delivery_fee_reduces_net(self):
+        tiny = listing.royalty(9.99, 0.5, 70)
+        huge = listing.royalty(9.99, 20.0, 70)
+        self.assertGreater(tiny.net, huge.net)
+
+    def test_thirty_five_percent_plan_has_no_delivery_fee(self):
+        result = listing.royalty(9.99, 20.0, 35)
+        self.assertEqual(result.delivery, 0.0)
+
+    def test_bad_plan_is_refused(self):
+        with self.assertRaises(listing.ListingError):
+            listing.royalty(4.99, 1.0, 50)
+
+
+# ── end-to-end ──────────────────────────────────────────────────────────────
+
+
+class EndToEndTests(unittest.TestCase):
+    def test_init_build_and_check(self):
+        from tools.kindle_studio import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "book"
+            self.assertEqual(
+                cli.main(["init", "--project", str(project), "--code", "T-1", "--title", "T", "--author", "A"]),
+                0,
+            )
+            self.assertTrue((project / "manuscript.md").exists())
+            self.assertEqual(cli.main(["figures", "--project", str(project)]), 0)
+            self.assertEqual(cli.main(["cover", "--project", str(project)]), 0)
+            self.assertEqual(cli.main(["build", "--project", str(project)]), 0)
+            self.assertTrue((project / "build" / "book.epub").exists())
+            self.assertTrue((project / "cover" / "cover.png").exists())
+            # `check` refuses an unanswered disclosure, and it should: that is
+            # the whole point of the gate. Answer it, then confirm it passes.
+            self.assertEqual(cli.main(["check", "--project", str(project)]), 1)
+            data = json.loads((project / "book.json").read_text())
+            data["disclosure"] = {"ai_text": "No", "ai_images": "No", "ai_translation": "No"}
+            (project / "book.json").write_text(json.dumps(data))
+            self.assertEqual(cli.main(["check", "--project", str(project)]), 0)
+            # report writes the file and then exits on the gate: a scaffold has
+            # not earned a publish-ready verdict, so 1 is the correct answer.
+            self.assertEqual(cli.main(["report", "--project", str(project)]), 1)
+            self.assertTrue((project / "build" / "report.html").exists())
+
+    def test_report_contains_the_disclosure_answers(self):
+        from tools.kindle_studio import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "book"
+            cli.main(["init", "--project", str(project), "--code", "T-1", "--title", "T", "--author", "A"])
+            cli.main(["build", "--project", str(project)])
+            cli.main(["report", "--project", str(project)])
+            page = (project / "build" / "report.html").read_text()
+            self.assertIn("Disclosure answer sheet", page)
+            self.assertIn("AI-generated text", page)
+
+    def test_score_exits_nonzero_until_the_gate_passes(self):
+        from tools.kindle_studio import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "book"
+            cli.main(["init", "--project", str(project), "--code", "T-1", "--title", "T", "--author", "A"])
+            cli.main(["build", "--project", str(project)])
+            self.assertEqual(cli.main(["score", "--project", str(project)]), 1)
+
+    def test_meta_round_trip(self):
+        from tools.kindle_studio import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "book"
+            cli.main(["init", "--project", str(project), "--code", "T-1", "--title", "T", "--author", "A"])
+            data = json.loads((project / "book.json").read_text())
+            meta = cli._meta(data)
+            self.assertEqual(meta.title, "T")
+            self.assertEqual(meta.book_code, "T-1")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

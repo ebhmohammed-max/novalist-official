@@ -21,7 +21,9 @@ could encounter in a previously released version.
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- **Kindle Author Studio** — a command-line toolkit in `tools/kindle_studio/` that turns a manuscript into a KDP-ready EPUB 3, three typographic cover concepts at the correct 1.6:1 ratio, code-drawn figures, a package validator, publish-gate scorecards, a derived AI-disclosure answer sheet and an HTML report. See [the guide](docs/kindle-studio.md). It produces structure, art and checks only; the manuscript stays the author's own writing.
 
 ---
 

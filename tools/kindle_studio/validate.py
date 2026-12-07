@@ -1,0 +1,269 @@
+"""Compliance checks that do not need Amazon's servers or a Java toolchain.
+
+Two levels:
+
+    package  — opens a built .epub as a zip and verifies the structural rules a
+               retailer enforces: mimetype first and stored, container points at
+               a real package document, every manifest item exists, every item
+               on the spine is in the manifest, every referenced image and link
+               resolves, every image declares alt text, the nav document exists.
+    source   — checks the manuscript and book.json before a build: front matter
+               completeness, chapter length, figure coverage, alt text, cover
+               ratio, disclosure answers, unresolved markers.
+
+Both return a Report so the caller can gate on it.
+"""
+
+from __future__ import annotations
+
+import posixpath
+import re
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ALT_RE = re.compile(r'<img\b[^>]*>', re.IGNORECASE)
+SRC_RE = re.compile(r'src="([^"]+)"')
+HREF_RE = re.compile(r'href="([^"]+)"')
+MANIFEST_RE = re.compile(r'<item\b[^>]*/>')
+SPINE_RE = re.compile(r'<itemref\b[^>]*/>')
+ROOTFILE_RE = re.compile(r'full-path="([^"]+)"')
+
+
+@dataclass
+class Finding:
+    level: str  # error | warning | note
+    code: str
+    message: str
+
+
+@dataclass
+class Report:
+    findings: list[Finding] = field(default_factory=list)
+
+    def error(self, code: str, message: str) -> None:
+        self.findings.append(Finding("error", code, message))
+
+    def warning(self, code: str, message: str) -> None:
+        self.findings.append(Finding("warning", code, message))
+
+    def note(self, code: str, message: str) -> None:
+        self.findings.append(Finding("note", code, message))
+
+    @property
+    def errors(self) -> list[Finding]:
+        return [f for f in self.findings if f.level == "error"]
+
+    @property
+    def warnings(self) -> list[Finding]:
+        return [f for f in self.findings if f.level == "warning"]
+
+    @property
+    def ok(self) -> bool:
+        return not self.errors
+
+    def verdict(self) -> str:
+        if self.errors:
+            return "FAIL"
+        if self.warnings:
+            return "PASS WITH FIXES"
+        return "PASS"
+
+
+def check_package(path: Path) -> Report:
+    """Structural validation of a built EPUB."""
+    report = Report()
+    if not path.exists():
+        report.error("package.missing", f"{path} does not exist")
+        return report
+    try:
+        archive = zipfile.ZipFile(path)
+    except zipfile.BadZipFile:
+        report.error("package.zip", f"{path.name} is not a readable zip archive")
+        return report
+
+    with archive:
+        infos = archive.infolist()
+        names = [info.filename for info in infos]
+        if not infos:
+            report.error("package.empty", "the archive is empty")
+            return report
+        first = infos[0]
+        if first.filename != "mimetype":
+            report.error("package.mimetype-first", "the mimetype entry must be first in the archive")
+        elif first.compress_type != zipfile.ZIP_STORED:
+            report.error("package.mimetype-stored", "the mimetype entry must be stored uncompressed")
+        else:
+            if archive.read("mimetype") != b"application/epub+zip":
+                report.error("package.mimetype-body", "the mimetype entry has the wrong contents")
+
+        if "META-INF/container.xml" not in names:
+            report.error("package.container", "META-INF/container.xml is missing")
+            return report
+        container = archive.read("META-INF/container.xml").decode("utf-8", "replace")
+        match = ROOTFILE_RE.search(container)
+        if not match:
+            report.error("package.rootfile", "container.xml declares no rootfile")
+            return report
+        rootfile = match.group(1)
+        if rootfile not in names:
+            report.error("package.rootfile-missing", f"rootfile {rootfile} is not in the archive")
+            return report
+
+        opf = archive.read(rootfile).decode("utf-8", "replace")
+        base = posixpath.dirname(rootfile)
+        if 'version="3.0"' not in opf:
+            report.error("package.version", "the package document does not declare EPUB 3.0")
+        if 'properties="nav"' not in opf:
+            report.error("package.nav", "no manifest item is marked properties=\"nav\"")
+        if 'media-type="application/x-dtbncx+xml"' not in opf:
+            report.warning("package.ncx", "no NCX in the manifest; older Kindles lose chapter navigation")
+
+        manifest: dict[str, str] = {}
+        for item in MANIFEST_RE.findall(opf):
+            ident = re.search(r'id="([^"]+)"', item)
+            href = re.search(r'href="([^"]+)"', item)
+            if ident and href:
+                manifest[ident.group(1)] = href.group(1)
+                target = posixpath.normpath(posixpath.join(base, href.group(1)))
+                if target not in names:
+                    report.error("package.manifest-missing", f"manifest item {href.group(1)} is not in the archive")
+        for ref in SPINE_RE.findall(opf):
+            ident = re.search(r'idref="([^"]+)"', ref)
+            if ident and ident.group(1) not in manifest:
+                report.error("package.spine-orphan", f"spine references unknown item {ident.group(1)}")
+
+        doc_files = [name for name in names if name.endswith((".xhtml", ".html"))]
+        if not doc_files:
+            report.error("package.no-documents", "the archive contains no XHTML documents")
+        for name in doc_files:
+            text = archive.read(name).decode("utf-8", "replace")
+            for img in ALT_RE.findall(text):
+                if "alt=" not in img:
+                    report.error("accessibility.alt", f"{name}: an image has no alt text")
+            for src in SRC_RE.findall(text):
+                if src.startswith(("http://", "https://", "data:")):
+                    continue
+                target = posixpath.normpath(posixpath.join(posixpath.dirname(name), src))
+                if target not in names:
+                    report.error("package.image-missing", f"{name}: image {src} is not in the archive")
+            for href in HREF_RE.findall(text):
+                if href.startswith(("http://", "https://", "mailto:")):
+                    continue
+                path_part, _, fragment = href.partition("#")
+                if not path_part:
+                    if fragment and f'id="{fragment}"' not in text:
+                        report.error(
+                            "package.link-broken",
+                            f"{name}: link #{fragment} has no matching id in the same document",
+                        )
+                    continue
+                target = posixpath.normpath(
+                    posixpath.join(posixpath.dirname(name), path_part)
+                )
+                if target not in names:
+                    report.error("package.link-broken", f"{name}: link {href} goes nowhere")
+            if "PLACEHOLDER" in text or "TODO" in text.replace("TODOS", ""):
+                report.warning("package.placeholder", f"{name}: contains placeholder text")
+
+        size = path.stat().st_size
+        if size > 3 * 1024 * 1024:
+            report.warning(
+                "package.size",
+                f"file is {size / 1048576:.1f} MB; the 70% royalty plan charges a delivery "
+                "fee on size, so check whether figures can be tightened",
+            )
+        report.note("package.size-info", f"{len(names)} files, {size / 1024:.0f} KB")
+
+    return report
+
+
+def check_source(book: dict, document, figure_specs: list[dict], cover_png: bytes | None) -> Report:
+    """Pre-build checks on the author's own material."""
+    report = Report()
+    meta = book.get("book") or {}
+    for key in ("title", "author", "book_code"):
+        if not str(meta.get(key, "")).strip():
+            report.error("meta.missing", f"book.json is missing '{key}'")
+
+    title = str(meta.get("title", ""))
+    subtitle = str(meta.get("subtitle", ""))
+    if len(title) > 200:
+        report.error("meta.title-length", "the title is over 200 characters")
+    disclosure = book.get("disclosure") or {}
+    for key in ("ai_text", "ai_images", "ai_translation"):
+        if disclosure.get(key) not in {"No", "Yes"}:
+            report.error(
+                "disclosure.missing",
+                f"disclosure.{key} must be answered 'Yes' or 'No' before publishing",
+            )
+
+    front = document.front
+    if not any("copyright" in c.title.lower() for c in front):
+        report.note(
+            "front.copyright",
+            "the toolkit generates the copyright page automatically unless a front "
+            "chapter titled 'Copyright' overrides it",
+        )
+    body = document.body
+    if len(body) < 5:
+        report.warning("body.chapters", f"only {len(body)} body chapters; a paid guide usually needs 7 or more")
+    short = [c.title for c in body if c.word_count < 900]
+    if short:
+        report.warning(
+            "body.short-chapters",
+            f"{len(short)} chapter(s) under 900 words: " + ", ".join(short[:4]),
+        )
+    named = [ref.id for c in document.chapters for ref in c.figures]
+    spec_ids = {str(spec.get("id")) for spec in figure_specs}
+    for fig in named:
+        if fig not in spec_ids:
+            report.error("figure.unresolved", f"[[figure: {fig}]] has no spec in figures/")
+    unused = sorted(spec_ids - set(named))
+    for fig in unused:
+        report.warning("figure.unused", f"figure '{fig}' is built but never referenced in the manuscript")
+    chapters_with_figures = sum(1 for c in body if c.figures)
+    if body and chapters_with_figures < len(body) / 2:
+        report.warning(
+            "figure.coverage",
+            f"{chapters_with_figures} of {len(body)} chapters carry a figure; aim for at "
+            "least one purposeful visual per chapter",
+        )
+    for spec in figure_specs:
+        alt = str(spec.get("alt", "")).strip()
+        if len(alt) < 20:
+            report.error("figure.alt", f"figure '{spec.get('id')}' needs a descriptive 'alt' sentence")
+    if cover_png is None:
+        report.warning("cover.missing", "no cover was rendered; KDP requires one before publishing")
+    else:
+        import struct
+
+        width, height = struct.unpack(">II", cover_png[16:24])
+        ratio = height / width
+        if abs(ratio - 1.6) > 0.01:
+            report.error("cover.ratio", f"cover is {width}x{height}, ratio {ratio:.3f}, KDP wants 1.6")
+        if width < 1000:
+            report.warning("cover.small", f"cover is {width} px wide; 1600 px is preferred")
+
+    words = document.word_count
+    if words < 8000:
+        report.warning("body.length", f"{words} words; short guides start around 15,000")
+    report.note("body.stats", f"{len(document.chapters)} chapters, {words:,} words, {len(figure_specs)} figures")
+    return report
+
+
+def format_report(report: Report, heading: str) -> str:
+    lines = [heading, "=" * len(heading), f"Verdict: {report.verdict()}", ""]
+    groups = (
+        ("Errors", report.errors),
+        ("Warnings", report.warnings),
+        ("Notes", [f for f in report.findings if f.level == "note"]),
+    )
+    for label, findings in groups:
+        if not findings:
+            continue
+        lines.append(label)
+        for finding in findings:
+            lines.append(f"  [{finding.code}] {finding.message}")
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"

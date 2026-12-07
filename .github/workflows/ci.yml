@@ -289,6 +289,9 @@ jobs:
           tools/test_discord_release.py tools/test_apple_release_uploads.py
           tools/test_pr_builds_comment.py
 
+      - name: Test the Kindle Author Studio toolkit
+        run: python3 -m unittest tools/test_kindle_studio.py
+
       - name: Typecheck
         working-directory: app
         run: npm run typecheck

@@ -136,3 +136,10 @@ devenv.local.yaml
 
 # pre-commit
 .pre-commit-config.yaml
+
+# Kindle Author Studio projects. A book project holds the author's manuscript,
+# drafts and generated art; it is their working folder, not repository content.
+# Run `python tools/kindle_studio/cli.py init --project <dir>` anywhere you like
+# and keep the result out of this repository.
+*.epub
+/tools/kindle_studio/.projects/

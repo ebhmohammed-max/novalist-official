@@ -1,0 +1,317 @@
+# Kindle Author Studio
+
+A deterministic ebook-production toolkit for a Kindle launch, built into
+Novalist's `tools/` so an author already writing in Novalist can take a
+manuscript all the way to a KDP-ready EPUB, a cover, a validated package, a
+scored publish gate and the exact AI-disclosure answers.
+
+It does the parts of publishing that can be computed. It does not write the
+book.
+
+```bash
+python tools/kindle_studio/cli.py doctor
+python tools/kindle_studio/cli.py init --code KAS-001 --title "Your Title" --author "Your Pen Name"
+# write manuscript.md yourself, describe figures and a cover
+python tools/kindle_studio/cli.py figures
+python tools/kindle_studio/cli.py cover
+python tools/kindle_studio/cli.py build
+python tools/kindle_studio/cli.py score
+python tools/kindle_studio/cli.py report
+```
+
+`report` writes `build/report.html`: one file with the manuscript table, the
+figure gallery, the cover concepts at full size with a 100 px thumbnail, the
+validation findings, both scorecards, the disclosure answer sheet and the
+listing kit.
+
+---
+
+## What it is for
+
+An unknown author sells a book on the strength of the sample, the cover and the
+listing, not on the name. Those three are exactly the parts a first-time author
+gets wrong and an experienced one gets right by habit. This toolkit encodes the
+habits:
+
+| The part that fails silently | What the toolkit does |
+| --- | --- |
+| A cover that reads at 1600 px and disappears at 100 px | Renders three typographic concepts at KDP's 1.6:1 and a 100 px thumbnail of each, plus a grayscale copy for e-ink |
+| Diagrams that look like clip art or do not exist | Six figure kinds drawn by code, contrast-checked at build time, never AI-generated imagery |
+| An EPUB that opens in one reader and breaks in another | EPUB 3 with NCX, a real nav document, one file per chapter, alt text on every image |
+| Broken internal links and missing images | A validator that opens the built zip and follows every href and src |
+| A thin book that reviewers punish | A scorecard that will not let a 384-word stub through the gate |
+| A disclosure answer guessed at publish time | Answers derived from a provenance log you keep as you write |
+| Descriptions with claims that get a book pulled | A claim audit against the phrases KDP and consumer law punish |
+
+---
+
+## The authorship rule this toolkit is built around
+
+Amazon requires disclosure of content **generated** by an AI tool: text, images,
+and translations. Content you wrote yourself and only *edited, brainstormed or
+researched* with AI is AI-assisted, and needs no disclosure.
+
+So the toolkit is built to make the honest answer easy to give:
+
+- **It never writes manuscript prose.** `manuscript.md` is yours. The generator
+  produces front matter, back matter and navigation from your metadata, and fixed
+  templates for the copyright page, which you can override.
+- **Every visual it makes is drawn by code** from a JSON spec: geometry, rules
+  and your words. That is not AI-generated imagery, and `provenance.py` logs it
+  as a deterministic tool, which is why the image disclosure can honestly be
+  "No".
+- **It cannot answer the disclosure questions for you.** `provenance.csv` must
+  have a row per component with who created it and how. The answer sheet is
+  derived from those rows. If a row says `ai-generated`, the answer becomes
+  "Yes", and the toolkit will not soften it.
+
+Verify the current wording on KDP's own help pages before you publish, because
+policies change. The toolkit reports the date its royalty figures were checked
+(`listing.ROYALTY_CHECKED`) for the same reason.
+
+---
+
+## Honest scope
+
+This is what the code actually does, checked from inside this sandbox.
+
+**Available and working**
+
+- EPUB 3 build, validation, scorecards, gate, disclosure answers, listing kit.
+- Figure engine: six kinds, four palettes, contrast guard, alt-text requirement.
+- Cover forge: three concepts, exact KDP ratio, thumbnail, grayscale.
+- A deterministic stroke typeface (`strokes.py`), so nothing depends on a font
+  licence or an external file.
+
+**Not available here, and what to do instead**
+
+- **No Amazon or KDP network access from this sandbox.** Niche research, Best
+  Sellers Rank, review mining and the live policy text cannot be fetched by this
+  toolkit. `doctor` reports it as `blocked`. Do that research by hand; every
+  number in `listing.py` carries the date it was checked.
+- **No `epubcheck`** (needs Java) and no **Kindle Previewer**. The built-in
+  validator covers the structural failures that matter: mimetype position and
+  storage, container and rootfile, manifest and spine agreement, missing images,
+  broken internal links, missing alt text. It is not a substitute for epubcheck's
+  schema validation. Before publishing: run the EPUB through epubcheck if you can
+  install Java, and open it in Kindle Previewer on phone, tablet and e-reader
+  settings.
+- **PNG only.** JPEG would need an imaging library; figures and flat covers are
+  smaller and sharper as PNG anyway. A photographic cover should be exported by
+  you from your own editor.
+- **The cover forge is a concept engine, not a designer.** It gives a first-time
+  author a credible typographic cover with no licence and no AI imagery, and the
+  two tests that predict cover failure. If you have any budget, the best money
+  after editing is a human cover designer, briefed with the three concepts, the
+  category research and the thumbnail test this toolkit prints for you.
+
+---
+
+## A project on disk
+
+```
+book/
+  book.json          title, author, series, disclaimers, disclosure answers
+  manuscript.md      the author's own writing, plus [[figure: id]] markers
+  figures/specs.json the diagrams, as data
+  cover/concepts.json three cover concepts and which one was chosen
+  images/            your own photographs or licensed art
+  drafts/            your raw drafts and voice notes, your provenance evidence
+  scorecard.json     the judgements only a human can make
+  listing.json       description slots and the seven keyword slots
+  provenance.csv     one row per component: who made it, how, disclosure
+  LICENCES.md        every asset you did not make yourself
+  build/             book.epub, report.html, validation.txt, disclosure-answers.txt
+```
+
+`.epub` files and a scratch `.projects/` folder are ignored by git. A book
+project holds your manuscript and drafts: keep it in your own Drive or on disk,
+not in this repository.
+
+### manuscript.md
+
+```markdown
+{front}
+# How to use this book
+Front matter chapters are listed first.
+
+{/front}
+
+# Chapter title
+Plain paragraphs, in your voice.
+
+## A section
+- a bullet
+- another
+
+| Option | Cost |
+| --- | --- |
+| A | Low |
+
+[[figure: fig-01-method]]
+[[note: A key idea, set as a box.]]
+[[try: One action, time-boxed.]]
+> A pull quote.
+
+---
+
+{back}
+# About the author
+```
+
+Rules the parser enforces rather than guessing:
+
+- The file must open with a heading, or with a `{front}` block.
+- `# ` starts a chapter; `## ` and `### ` are sections.
+- A `{front}`, `{/front}`, `{back}`, `{/back}` marker governs what follows it.
+- A table needs a `---` separator row and the same number of cells in every row.
+- `[[toc]]` is refused; the toolkit builds the table of contents itself.
+
+### figures/specs.json
+
+```json
+{
+  "figures": [
+    {
+      "id": "fig-01-method",
+      "kind": "steps",
+      "title": "Four stages",
+      "subtitle": "Each stage removes work from the next.",
+      "palette": "slate",
+      "width": 1200,
+      "caption": "Figure 1. The method, stage by stage.",
+      "alt": "A four-stage numbered list from clearing the counter to writing one note.",
+      "items": [
+        {"title": "Clear the counter", "body": "Remove what is not used in the next hour."},
+        {"title": "Choose one pan", "body": "One pan forces a decision."}
+      ]
+    }
+  ]
+}
+```
+
+Kinds: `steps`, `flow`, `compare`, `matrix`, `callout`, `cycle`.
+Palettes: `slate`, `ink`, `warm`, `forest`, `jade`.
+
+The renderer **refuses** a figure rather than shipping a bad one: missing alt
+text, an unknown kind or palette, more items than the layout holds, a title too
+long for the width, or any text that falls under a 4.5:1 contrast ratio.
+
+### cover/concepts.json
+
+```json
+{
+  "concepts": [
+    {
+      "concept": "quiet-kitchen-bar",
+      "layout": "bar",
+      "palette": "midnight",
+      "title_lines": ["Quiet", "Kitchen"],
+      "subtitle": "Four decisions that make weeknight cooking calmer",
+      "author": "Ada Fenwick",
+      "kicker": "A practical guide"
+    }
+  ],
+  "chosen": "quiet-kitchen-bar"
+}
+```
+
+Layouts: `bar`, `frame`, `stack`, `grid`, `band`. Palettes: `midnight`,
+`paper`, `jade`, `graphite`, `cobalt`. `author` must match the KDP metadata
+exactly, and a title line over 24 characters is refused because it cannot read
+in a thumbnail.
+
+### provenance.csv
+
+| column | meaning |
+| --- | --- |
+| `component` | `chapter 1`, `figure: fig-01-method`, `cover`, `translation` |
+| `created_by` | `author`, `human contractor`, `deterministic tool`, `ai tool` |
+| `how` | one line on how it was made |
+| `date` | when |
+| `evidence` | the draft, voice note or file that proves it |
+| `ai_involvement` | `none`, `ai-assisted: research`, `ai-assisted: editing suggestions`, `ai-assisted: brainstorming`, `ai-generated` |
+| `disclosure_decision` | the decision, in your own words |
+
+Keep your raw drafts and voice notes. They are the evidence column, and they are
+what protects you if a question ever arises. Never fabricate drafts or
+timestamps: a fabricated log is worse than no log.
+
+### scorecard.json
+
+These are the judgements code cannot measure. Leave one `false` and the score
+reflects it honestly.
+
+```json
+{
+  "readability_pass": false,
+  "fact_ledger_clean": false,
+  "look_inside_pass": false,
+  "packaging_pass": false,
+  "promise_pass": false,
+  "original_assets": 0,
+  "voice_profile_pass": false,
+  "concrete_detail_pass": false,
+  "original_framework": false,
+  "filler_check_pass": false
+}
+```
+
+`original_assets` is a count from 0 to 5: true stories, a documented experiment,
+real interviews with consent, an original survey, your own photographs or
+sketches, a framework you built. Treat 5 as the target, because first-hand
+material is the only thing a competitor cannot copy.
+
+---
+
+## The publish gate
+
+`score` exits non-zero until every hard gate passes:
+
+- Book Quality Index **at least 90**, with no criterion under 70% of its maximum.
+- Human Authenticity Index **at least 90**.
+- Package validation **PASS**.
+- A `LICENCES.md` exists, so every asset you did not make is logged.
+- Provenance log **clean**.
+
+A book at 84 with a precise fix list is worth more than an inflated 95, so the
+scores are computed from files and counts, never from opinion. The authenticity
+index deliberately gives no credit for running a text through a "humanizer", and
+this toolkit never does: detector scores are unreliable in both directions and
+are not what KDP's rules are based on.
+
+Exit codes: `0` clean, `1` blocked, `2` usage.
+
+---
+
+## Before you click publish
+
+1. Run `build` and `score`, and fix everything they list.
+2. Run the EPUB through **epubcheck** if you can install Java.
+3. Open it in **Kindle Previewer** at phone, tablet and e-reader settings, in
+   light and dark.
+4. Re-read the **disclosure answer sheet** in `build/report.html` and answer
+   KDP's three questions exactly as it says.
+5. Read the current **KDP help pages** for content guidelines, metadata, cover,
+   royalties and KDP Select, and check them against `listing.ROYALTY_CHECKED`.
+6. Look at each cover concept at 100 px and in grayscale before choosing.
+7. The final submit is yours to click.
+
+No toolkit can guarantee sales, ranking or that a policy will not change. What
+this one removes is the class of failures that have nothing to do with the
+writing: a cover that cannot be read, a broken file, a thin book, a listing that
+overclaims, and a disclosure answer guessed at the last minute.
+
+---
+
+## Tests
+
+```bash
+python -m unittest tools/test_kindle_studio.py
+```
+
+The suite covers the stroke face, raster and PNG output, all six figure kinds
+and every palette, the contrast guard, cover geometry and thumbnails, the
+manuscript parser's refusals, EPUB structure, the validator's failure modes,
+provenance and disclosure derivation, scorecard maths and the gate, the listing
+audit, and an end-to-end `init → build → score → report` run.
