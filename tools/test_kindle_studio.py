@@ -21,6 +21,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tools.kindle_studio import (  # noqa: E402
+    blueprint,
     cover,
     epub,
     figures,
@@ -1166,6 +1167,191 @@ class NicheTests(unittest.TestCase):
         self.assertIn("Niche Scorecard", text)
         self.assertIn("Niche gate: STOP", text)
         self.assertIn("Concept DNA", text)
+
+
+# ── blueprint and interview ─────────────────────────────────────────────────
+class BlueprintTests(unittest.TestCase):
+    def plan(self, **overrides):
+        data = {
+            "book": "Test Book",
+            "premise": "A premise.",
+            "reader": "A reader.",
+            "transformation": "A change.",
+            "chapters": [
+                {
+                    "title": "One",
+                    "promise": "Delivers the one thing.",
+                    "sections": [
+                        {
+                            "title": "First",
+                            "words": 400,
+                            "purpose": "Why it exists.",
+                            "questions": ["What happened first?"],
+                            "facts": ["A number"],
+                        }
+                    ],
+                }
+            ],
+        }
+        data.update(overrides)
+        return data
+
+    def test_template_parses_before_it_is_filled_in(self):
+        parsed = blueprint.parse(blueprint.template("blank"))
+        self.assertEqual(parsed.book, "blank")
+        self.assertEqual(parsed.chapters, [])
+        self.assertEqual(parsed.budget, 0)
+
+    def test_chapter_needs_a_promise(self):
+        data = self.plan()
+        data["chapters"][0]["promise"] = ""
+        with self.assertRaises(blueprint.BlueprintError) as caught:
+            blueprint.parse(data)
+        self.assertIn("promise", str(caught.exception))
+
+    def test_chapter_needs_a_section_for_its_budget(self):
+        data = self.plan()
+        data["chapters"][0]["sections"] = []
+        with self.assertRaises(blueprint.BlueprintError) as caught:
+            blueprint.parse(data)
+        self.assertIn("budget", str(caught.exception))
+
+    def test_section_budget_is_bounded(self):
+        for words in (10, 5000):
+            data = self.plan()
+            data["chapters"][0]["sections"][0]["words"] = words
+            with self.assertRaises(blueprint.BlueprintError) as caught:
+                blueprint.parse(data)
+            self.assertIn("between", str(caught.exception))
+
+    def test_duplicate_chapter_titles_are_refused(self):
+        data = self.plan()
+        data["chapters"].append(dict(data["chapters"][0]))
+        with self.assertRaises(blueprint.BlueprintError) as caught:
+            blueprint.parse(data)
+        self.assertIn("duplicate", str(caught.exception))
+
+    def test_blank_chapter_is_skipped_not_invented(self):
+        data = self.plan()
+        data["chapters"].append({"title": "", "promise": "", "sections": []})
+        parsed = blueprint.parse(data)
+        self.assertEqual(len(parsed.chapters), 1)
+
+    def test_budget_sums_sections_then_chapters(self):
+        data = self.plan()
+        data["chapters"][0]["sections"].append(
+            {"title": "Second", "words": 300, "purpose": "", "questions": [], "facts": []}
+        )
+        parsed = blueprint.parse(data)
+        self.assertEqual(parsed.chapters[0].budget, 700)
+        self.assertEqual(parsed.budget, 700)
+
+    def test_harvest_counts_what_only_experience_produces(self):
+        document = manuscript.parse(
+            "# One\n"
+            "It was 6:40pm on a Tuesday in March. Ada spent $14 on the wrong pan, "
+            "which was 12 inches wide. \"Never again,\" she said.\n"
+        )
+        result = blueprint.harvest(document)[0]
+        self.assertEqual(result.words == 0, False)
+        for kind in ("number", "time", "money", "measure", "date", "proper_name", "quoted_speech"):
+            self.assertGreaterEqual(result.counts[kind], 1, kind)
+
+    def test_harvest_does_not_count_sentence_starts_as_names(self):
+        document = manuscript.parse("# One\nThe pan was hot. Then the oil moved.\n")
+        result = blueprint.harvest(document)[0]
+        self.assertEqual(result.counts["proper_name"], 0)
+
+    def test_harvest_flags_a_chapter_of_pure_advice(self):
+        document = manuscript.parse(
+            "# One\nYou should always be careful about heat. Good cooking takes care.\n"
+        )
+        result = blueprint.harvest(document)[0]
+        self.assertEqual(result.concrete_total, 0)
+        self.assertIn("number", result.missing)
+        self.assertIn("nothing", result.summary())
+
+    def test_density_normalises_for_length(self):
+        short = blueprint.harvest(manuscript.parse("# A\nSpent $4 twice.\n"))[0]
+        long = blueprint.harvest(manuscript.parse("# A\n" + "Spent $4 twice. " * 10 + "\n"))[0]
+        self.assertGreater(short.density, 0)
+        self.assertAlmostEqual(short.density, long.density, places=1)
+
+    def test_coverage_reports_short_and_missing_chapters(self):
+        parsed = blueprint.parse(self.plan())
+        document = manuscript.parse("# One\n" + "word " * 50 + "\n")
+        present, gaps = blueprint.coverage(parsed, document)
+        self.assertEqual(present, 0)
+        self.assertTrue(any("has 50 of 400" in gap for gap in gaps))
+
+        full = manuscript.parse("# One\n" + "word " * 400 + "\n")
+        present, gaps = blueprint.coverage(parsed, full)
+        self.assertEqual(present, 1)
+        self.assertEqual(gaps, [])
+
+    def test_coverage_names_missing_chapters(self):
+        parsed = blueprint.parse(self.plan())
+        present, gaps = blueprint.coverage(parsed, manuscript.parse("# Other\nwords here\n"))
+        self.assertEqual(present, 0)
+        self.assertIn("not in the manuscript", gaps[0])
+
+    def test_interview_keeps_the_authors_own_questions_first(self):
+        parsed = blueprint.parse(self.plan())
+        sheet = blueprint.interview(parsed)
+        own = sheet.index("Q: What happened first?")
+        generated = sheet.index("Ask the author")
+        self.assertLess(own, generated)
+
+    def test_interview_names_the_missing_material(self):
+        parsed = blueprint.parse(self.plan())
+        document = manuscript.parse("# One\nSome advice, no specifics at all.\n")
+        sheet = blueprint.interview(parsed, document)
+        self.assertIn("Draft status", sheet)
+        self.assertIn("Missing:", sheet)
+
+    def test_interview_says_not_written_for_an_absent_chapter(self):
+        parsed = blueprint.parse(self.plan())
+        sheet = blueprint.interview(parsed, manuscript.parse("# Other\nbody\n"))
+        self.assertIn("not written yet", sheet)
+
+    def test_cli_template_then_report(self):
+        from tools.kindle_studio import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "book"
+            project.mkdir()
+            self.assertEqual(
+                cli.main(["blueprint", "--project", str(project), "--template", "--book", "T"]), 0
+            )
+            self.assertTrue((project / "blueprint.json").exists())
+            # An unfilled template has no chapters, which is a usage stop.
+            with self.assertRaises(SystemExit):
+                cli.main(["blueprint", "--project", str(project)])
+
+    def test_cli_rejects_a_broken_blueprint(self):
+        from tools.kindle_studio import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "book"
+            project.mkdir()
+            data = self.plan()
+            data["chapters"][0]["promise"] = ""
+            (project / "blueprint.json").write_text(json.dumps(data))
+            with self.assertRaises(SystemExit) as caught:
+                cli.main(["blueprint", "--project", str(project)])
+            self.assertIn("blueprint problem", str(caught.exception))
+
+    def test_cli_writes_the_interview_sheet_into_drafts(self):
+        from tools.kindle_studio import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "book"
+            project.mkdir()
+            (project / "blueprint.json").write_text(json.dumps(self.plan()))
+            (project / "manuscript.md").write_text("# One\n" + "word " * 400 + "\n")
+            cli.main(["blueprint", "--project", str(project), "--interview", "--harvest"])
+            self.assertTrue((project / "drafts" / "interview-sheet.md").exists())
+            self.assertTrue((project / "blueprint-report.md").exists())
 
 
 # ── listing kit ─────────────────────────────────────────────────────────────

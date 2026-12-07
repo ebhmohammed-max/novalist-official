@@ -38,6 +38,10 @@ Commands, run from the repo root:
         Score a niche dossier against the evidence you collected, refusing a
         claim labelled VERIFIED that has no source and date.
 
+    python tools/kindle_studio/cli.py blueprint --interview --harvest
+        Check the chapter plan against its word budget, count the concrete
+        detail in the draft, and write the questions only the author can answer.
+
     python tools/kindle_studio/cli.py provenance --template
         Start the authorship log; then rerun without --template to get the
         disclosure answer sheet.
@@ -57,6 +61,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tools.kindle_studio import (  # noqa: E402
+    blueprint as blueprint_mod,
     cover as cover_mod,
     epub,
     figures as figures_mod,
@@ -385,6 +390,132 @@ def cmd_init(args) -> int:
     return 0
 
 
+def cmd_blueprint(args) -> int:
+    """Write, check and interview against a chapter-by-chapter blueprint."""
+    project = _project(args.project)
+    path = Path(args.file).resolve() if args.file else project / "blueprint.json"
+
+    if args.template:
+        if path.exists() and not args.force:
+            raise SystemExit(f"{path} exists; pass --force to overwrite it")
+        path.write_text(
+            json.dumps(blueprint_mod.template(args.book or ""), indent=2) + "\n",
+            encoding="utf-8",
+        )
+        print(f"Wrote {path}")
+        print(
+            "A chapter needs a promise and at least one section; a section needs a "
+            f"title and a budget of {blueprint_mod.MIN_WORDS}-{blueprint_mod.MAX_WORDS} words."
+        )
+        return 0
+
+    if not path.exists():
+        raise SystemExit(f"missing {path}; run 'cli.py blueprint --template' to start one")
+    try:
+        plan = blueprint_mod.load(path)
+    except blueprint_mod.BlueprintError as error:
+        raise SystemExit(f"blueprint problem: {error}") from error
+
+    if not plan.chapters:
+        raise SystemExit(f"{path} has no chapters yet; fill in the template first")
+
+    print(f"Blueprint — {plan.book}")
+    print(f"{len(plan.chapters)} chapters, {plan.budget:,} words budgeted")
+    if plan.premise:
+        print(f"  premise: {plan.premise}")
+    print()
+
+    document = None
+    if (project / "manuscript.md").exists():
+        try:
+            document = manuscript.parse((project / "manuscript.md").read_text(encoding="utf-8"))
+        except manuscript.ManuscriptError as error:
+            raise SystemExit(f"manuscript problem: {error}") from error
+
+    if args.interview:
+        sheet = blueprint_mod.interview(plan, document)
+        out = project / "drafts" / "interview-sheet.md"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(sheet, encoding="utf-8")
+        print(sheet.rstrip("\n"))
+        print(f"\nWrote {out}")
+
+    if args.harvest:
+        if document is None:
+            raise SystemExit("no manuscript.md yet; nothing to harvest")
+        results = blueprint_mod.harvest(document)
+        print("Concrete material per chapter")
+        print("-" * 29)
+        for result in results:
+            print(f"  {result.chapter[:34]:<34} {result.summary()}")
+        empty = [r for r in results if r.concrete_total == 0]
+        if empty:
+            print()
+            print(f"{len(empty)} chapter(s) contain no concrete detail at all:")
+            for result in empty:
+                print(f"  - {result.chapter}")
+            print("These are the chapters that read as advice. Interview yourself on them.")
+
+    present, gaps = blueprint_mod.coverage(plan, document) if document else (0, [])
+    if document is None:
+        print(f"\nCoverage: 0 of {len(plan.chapters)} chapters written")
+        for chapter in plan.chapters:
+            print(f"  - chapter {chapter.number} {chapter.title!r} not started")
+    else:
+        print(
+            f"\nCoverage: {present} of {len(plan.chapters)} chapters at 60% of budget or more"
+        )
+        for gap in gaps:
+            print(f"  - {gap}")
+
+    out = project / "blueprint-report.md"
+    out.write_text(_blueprint_markdown(plan, document), encoding="utf-8")
+    print(f"\nWrote {out}")
+    return 0 if document is not None and not gaps else (0 if document is None and present == 0 else 1)
+
+
+def _blueprint_markdown(plan, document) -> str:
+    lines = [f"# Blueprint — {plan.book}", ""]
+    for label, value in (
+        ("Premise", plan.premise),
+        ("Reader", plan.reader),
+        ("Transformation", plan.transformation),
+    ):
+        if value:
+            lines += [f"**{label}:** {value}", ""]
+    lines += [f"**Budget:** {len(plan.chapters)} chapters, {plan.budget:,} words", ""]
+    if document is not None:
+        present, gaps = blueprint_mod.coverage(plan, document)
+        lines += [
+            f"**Coverage:** {present} of {len(plan.chapters)} chapters at 60% of budget or more",
+            "",
+        ]
+        if gaps:
+            lines += [f"- {gap}" for gap in gaps]
+            lines += [""]
+    for chapter in plan.chapters:
+        lines += [f"## {chapter.number}. {chapter.title}", ""]
+        lines += [f"*Promise:* {chapter.promise}", ""]
+        lines += [f"Budget: {chapter.budget} words", ""]
+        lines += ["| Section | Words | Purpose |", "| --- | --- | --- |"]
+        for section in chapter.sections:
+            lines.append(
+                f"| {section.title} | {section.words} | {section.purpose.replace('|', '/')} |"
+            )
+        lines += [""]
+        questions = [q for s in chapter.sections for q in s.questions]
+        if questions:
+            lines += ["**Questions for the author**", ""]
+            lines += [f"- {q}" for q in questions]
+            lines += [""]
+        facts = [f for s in chapter.sections for f in s.facts]
+        if facts:
+            lines += ["**Material the chapter must contain**", ""]
+            lines += [f"- {f}" for f in facts]
+            lines += [""]
+    return "\n".join(lines)
+
+
 def cmd_niche(args) -> int:
     """Score a niche dossier and print the gate plus the concept card."""
     path = Path(args.niche_file).resolve() if args.niche_file else _project(args.project) / "niche.json"
@@ -675,6 +806,60 @@ def _absent_package_report() -> validate.Report:
     return report
 
 
+def _demo_blueprint() -> dict:
+    """A plan the demo manuscript already contradicts, which is the point.
+
+    Its budget is deliberately larger than the sample text, so `blueprint
+    --harvest` shows a real diagnosis rather than a clean bill of health.
+    """
+    def chapter(title, promise, *sections):
+        return {"title": title, "promise": promise, "sections": list(sections)}
+
+    def section(title, words, purpose, question, fact=""):
+        return {
+            "title": title,
+            "words": words,
+            "purpose": purpose,
+            "questions": [question],
+            "facts": [fact] if fact else [],
+        }
+
+    return {
+        "book": "Quiet Kitchen",
+        "premise": "Most weeknight cooking fails from too many decisions, not too little time.",
+        "reader": "Cooks because they must, four nights a week.",
+        "transformation": "Gets one good dinner made without decision fatigue.",
+        "chapters": [
+            chapter(
+                "How to use this book",
+                "Sets the four-decision frame in under a page.",
+                section("The four decisions", 300, "Name the frame.", "Which decision was hardest to accept?", "The four decisions in order"),
+            ),
+            chapter(
+                "Why the kitchen gets loud",
+                "Shows that a busy kitchen is a decision problem.",
+                section("The open fridge", 450, "Make the reader recognise their own evening.", "What does your 6:40pm look like?", "The most common failure moment"),
+            ),
+            chapter(
+                "The one-pan rule",
+                "Gives a rule the reader can apply tonight.",
+                section("Choosing the pan", 500, "One decision replaces five.", "What did you get wrong first?", "Pan size by number of eaters"),
+                section("When one pan is wrong", 300, "Keep the rule honest.", "When does the rule fail?"),
+            ),
+            chapter(
+                "Timing beats tasting",
+                "Replaces taste with a timer and a reason to trust it.",
+                section("The first timer", 400, "Show the change.", "What did timing fix?", "Timings for three proteins"),
+            ),
+            chapter(
+                "Notes are the whole method",
+                "Shows the habit that makes the second attempt easier.",
+                section("One line per meal", 350, "Make the note small enough to survive.", "What do you actually write down?", "A real note from the log"),
+            ),
+        ],
+    }
+
+
 def _demo_niche() -> dict:
     """A small, honest dossier: claims, labels, sources, and a concept card."""
     def claim(text: str, label: str, source: str = "", date: str = "") -> dict:
@@ -746,6 +931,9 @@ def cmd_demo(args) -> int:
     # dossier: it shows the gate saying no for a stated reason.
     (target / "niche.json").write_text(
         json.dumps(_demo_niche(), indent=2) + "\n", encoding="utf-8"
+    )
+    (target / "blueprint.json").write_text(
+        json.dumps(_demo_blueprint(), indent=2) + "\n", encoding="utf-8"
     )
     (target / "book.json").write_text(
         json.dumps(
@@ -837,6 +1025,24 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub.add_parser("report", parents=[common], help="write build/report.html")
 
+    plan_parser = sub.add_parser(
+        "blueprint",
+        parents=[common],
+        help="check a chapter blueprint and write the author interview sheet",
+    )
+    plan_parser.add_argument("--file", default=None, help="path to blueprint.json")
+    plan_parser.add_argument(
+        "--template", action="store_true", help="write a blank blueprint.json"
+    )
+    plan_parser.add_argument("--book", default=None, help="book title for --template")
+    plan_parser.add_argument("--force", action="store_true", help="overwrite an existing file")
+    plan_parser.add_argument(
+        "--interview", action="store_true", help="write drafts/interview-sheet.md"
+    )
+    plan_parser.add_argument(
+        "--harvest", action="store_true", help="count concrete detail in the draft"
+    )
+
     niche_parser = sub.add_parser(
         "niche",
         help="score a niche dossier against the evidence you collected",
@@ -867,6 +1073,7 @@ def main(argv: list[str] | None = None) -> int:
         "prose": cmd_prose,
         "report": cmd_report,
         "niche": cmd_niche,
+        "blueprint": cmd_blueprint,
         "provenance": cmd_provenance,
     }
     return handlers[args.command](args)

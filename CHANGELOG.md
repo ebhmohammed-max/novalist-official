@@ -23,6 +23,7 @@ could encounter in a previously released version.
 
 ### Added
 
+- **Kindle Author Studio blueprint and interview** — `blueprint` checks a chapter plan against 250–700-word section budgets, counts the concrete detail in the draft (numbers, times, money, names, quoted speech) per hundred words, and writes an interview sheet built from what each chapter is missing.
 - **Kindle Author Studio niche scorecard** — `niche` scores a research dossier against ten criteria with the evidence label attached to every claim, demotes a `VERIFIED` claim that has no source and date, and gates at 75/100 with a compliance floor. See [the guide](docs/kindle-studio.md).
 - **Kindle Author Studio prose report** — `prose` measures reading ease and grade per chapter and flags stock phrases, template constructions, repeated sentence openers, long sentences and walls of text. It reports; it never rewrites your sentences.
 - **Kindle Author Studio demo project** — `demo` writes a complete illustrated sample so every command can be run before you start your own manuscript.

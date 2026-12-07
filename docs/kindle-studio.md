@@ -400,6 +400,56 @@ Two things worth knowing from doing this research by hand in December 2026:
 
 ---
 
+## The blueprint, and the interview that fills it
+
+A niche decides whether to write. The blueprint decides what the book *is*,
+chapter by chapter, before a draft exists. `blueprint.json` gives every chapter
+a promise and every section a word budget and a purpose:
+
+```
+python3 tools/kindle_studio/cli.py blueprint --template --book "your book"
+python3 tools/kindle_studio/cli.py blueprint --harvest --interview
+```
+
+A section budget is bounded at **250 to 700 words**. That is the load-bearing
+number: a chapter that cannot be planned in sections of that size is not a
+chapter, it is a heading with ambitions. The blueprint refuses a chapter with no
+promise, a chapter with no sections, and a duplicate title.
+
+### Harvest: is there anything in the draft only you could have written
+
+`--harvest` counts the material that experience produces and advice does not —
+numbers, times, money, measurements, dates, names, first-person history and
+quoted speech — and reports it as **concrete details per hundred words**, so a
+short chapter is not flattered by its length.
+
+It also names the chapters containing *nothing* from that list. Those are the
+chapters that read as advice, and they are the reason a short book feels thin:
+not too few words, too few facts.
+
+This is a measurement, not a verdict. A paragraph of pure numbers can still be
+dishonest, and a paragraph with none can still be true. But a chapter with no
+numbers, no times, no names and no quotes is a chapter the reader cannot check,
+and the count is the cheapest way to see that before a reviewer does.
+
+### Interview: ask the author, at the right moment
+
+`--interview` writes `drafts/interview-sheet.md`, and it is built from the gaps
+rather than from a generic list:
+
+- **Your own questions come first**, in the order you wrote them into the
+  blueprint. You thought about your book before the toolkit did.
+- **Then the generated questions for that chapter**, chosen by what is missing:
+  `specifics` when the draft has little concrete material, `limits` when it has
+  no numbers at all, `method` when the section has no questions of its own.
+- **Then the draft status** for that chapter and the list of what is absent.
+
+The questions only ever ask. They do not draft, complete or paraphrase an
+answer, because the answer is the book. What the toolkit does is remember to ask
+the question you would have skipped, at the point where you can still answer it.
+
+---
+
 ## Before you click publish
 
 1. Run `build` and `score`, and fix everything they list.
