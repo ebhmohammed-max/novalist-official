@@ -13,6 +13,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from datetime import date
 import zipfile
 from pathlib import Path
 
@@ -31,6 +32,7 @@ from tools.kindle_studio import (  # noqa: E402
     manuscript,
     matter,
     niche,
+    policy,
     prose,
     provenance,
     scorecards,
@@ -1600,6 +1602,102 @@ class HandoffTests(unittest.TestCase):
             project = Path(tmp)
             self.assertEqual(cli.main(["handoff", "--project", str(project)]), 1)
             self.assertTrue((project / "handoff" / "README.md").exists())
+
+
+# ── policy snapshot and preflight ───────────────────────────────────────────
+class PolicyTests(unittest.TestCase):
+    def test_bundled_snapshot_is_dated_and_has_rules(self):
+        snapshot = policy.bundled()
+        self.assertEqual(snapshot.date, policy.SNAPSHOT_DATE)
+        self.assertGreaterEqual(len(snapshot.rules), 6)
+        self.assertTrue(all(rule.reference for rule in snapshot.rules))
+
+    def test_every_rule_says_which_check_applies_it(self):
+        allowed = {"provenance", "facts", "listing", "licences", "cover", "scorecard", "manual"}
+        for rule in policy.bundled().rules:
+            self.assertIn(rule.check, allowed, rule.id)
+
+    def test_rule_ids_are_unique(self):
+        ids = [rule.id for rule in policy.bundled().rules]
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_age_is_measured_from_the_snapshot_date(self):
+        snapshot = policy.bundled()
+        today = date.fromisoformat(snapshot.date)
+        self.assertEqual(snapshot.age_days(today), 0)
+        self.assertFalse(snapshot.stale(today))
+
+    def test_a_snapshot_past_the_window_is_stale(self):
+        snapshot = policy.stale_example()
+        self.assertTrue(snapshot.stale())
+        self.assertGreater(snapshot.age_days(), policy.STALE_AFTER_DAYS)
+
+    def test_a_bad_date_is_refused_rather_than_guessed(self):
+        broken = policy.PolicySnapshot(date="last Tuesday", rules=[])
+        with self.assertRaises(policy.SnapshotError):
+            broken.age_days()
+
+    def test_round_trip_through_json(self):
+        original = policy.bundled()
+        restored = policy.parse_dict(original.as_dict())
+        self.assertEqual(restored.date, original.date)
+        self.assertEqual(len(restored.rules), len(original.rules))
+        self.assertEqual(restored.rules[0].rule, original.rules[0].rule)
+
+    def test_loading_a_malformed_snapshot_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "snap.json"
+            path.write_text(json.dumps({"taken": "2026-12-07", "rules": []}))
+            with self.assertRaises(policy.SnapshotError):
+                policy.load(path)
+
+    def test_preflight_fails_on_a_stale_rulebook(self):
+        result = policy.Preflight(book="T", snapshot=policy.stale_example())
+        result.add("Policy snapshot", not result.snapshot.stale(), "old")
+        self.assertFalse(result.ok)
+        self.assertEqual(result.steps[0].mark, "FAIL")
+
+    def test_advisory_steps_do_not_block(self):
+        result = policy.Preflight(book="T")
+        result.add("A", True, "fine")
+        result.add("B", False, "advisory only", blocking=False)
+        self.assertTrue(result.ok)
+        self.assertEqual(result.warnings[0].mark, "WARN")
+        self.assertEqual(result.verdict(), "READY TO UPLOAD")
+
+    def test_verdict_names_the_blockers(self):
+        result = policy.Preflight(book="T")
+        result.add("Facts", False, "two claims unbacked")
+        text = policy.render(result)
+        self.assertIn("NOT READY", text)
+        self.assertIn("Facts: two claims unbacked", text)
+
+    def test_markdown_report_says_what_it_does_not_prove(self):
+        result = policy.Preflight(book="T", snapshot=policy.bundled(), rules=policy.bundled().rules)
+        result.add("A", True, "fine")
+        text = policy.markdown(result)
+        self.assertIn("What this does not prove", text)
+        self.assertIn("Only KDP decides that", text)
+        self.assertIn("P-01", text)
+
+    def test_write_puts_the_report_and_the_snapshot_in_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            result = policy.Preflight(book="T", snapshot=policy.bundled())
+            result.add("A", True, "fine")
+            out = policy.write(result, project)
+            self.assertTrue(out.exists())
+            self.assertTrue((project / "build" / "policy-snapshot.json").exists())
+
+    def test_cli_preflight_runs_on_a_demo_project(self):
+        from tools.kindle_studio import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "book"
+            cli.main(["demo", "--project", str(project)])
+            # A demo scaffold is not publish ready, so this exits 1 with a report.
+            self.assertEqual(cli.main(["preflight", "--project", str(project)]), 1)
+            self.assertTrue((project / "build" / "preflight.md").exists())
 
 
 # ── listing kit ─────────────────────────────────────────────────────────────

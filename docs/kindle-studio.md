@@ -538,6 +538,50 @@ without writing the plan.
 
 ---
 
+## Pre-flight, and the date on the rulebook
+
+Publishing is eight commands in a fixed order, and the order matters more than
+any one of them. `preflight` runs them in sequence and prints one verdict:
+
+```
+python3 tools/kindle_studio/cli.py preflight
+```
+
+It calls the same functions `score`, `check`, `facts` and `provenance` call, so
+there is one implementation of each rule and no second opinion to drift. What it
+adds is sequencing, a single pass or fail, and `build/preflight.md` — a report
+you can hand to someone else.
+
+### The policy snapshot is dated, and it expires
+
+Every check is run against a snapshot of KDP's rules that ships with the
+toolkit, carries the date it was assembled, and names the page each rule should
+be verified against. **A snapshot older than 120 days fails the pre-flight.**
+
+That failure is deliberate. A compliance check against a rulebook nobody has
+read since last year produces confidence without evidence, which is worse than
+no check at all — you would ship believing something had been verified. Making
+staleness a hard failure means the tool cannot quietly go out of date.
+
+The snapshot's own header says what it is:
+
+> Model knowledge assembled on this date, not a live fetch. Check every rule
+> against the linked page before you publish.
+
+You can substitute your own with `--snapshot path/to/snapshot.json`, which is
+the intended workflow if you keep policy notes of your own. The pre-flight then
+records *your* date and *your* rules in the report.
+
+### What the verdict does not mean
+
+`READY TO UPLOAD` means every check the toolkit can make passed. It does not
+mean KDP will accept the book, it does not mean the book is good, and it does
+not mean the rules are current. The report says so in its last section, because
+a green light that overstates itself is the failure mode this whole toolkit is
+built against.
+
+---
+
 ## Before you click publish
 
 1. Run `build` and `score`, and fix everything they list.

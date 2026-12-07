@@ -38,6 +38,10 @@ Commands, run from the repo root:
         Score a niche dossier against the evidence you collected, refusing a
         claim labelled VERIFIED that has no source and date.
 
+    python tools/kindle_studio/cli.py preflight
+        Run every gate in order against a dated KDP policy snapshot and print
+        one verdict. A stale snapshot fails: confidence is not evidence.
+
     python tools/kindle_studio/cli.py handoff
         Assemble the twelve numbered deliverables into handoff/, saying plainly
         which are finished, which are drafts and which do not exist yet.
@@ -79,6 +83,7 @@ from tools.kindle_studio import (  # noqa: E402
     matter,
     manuscript,
     niche,
+    policy,
     prose,
     provenance,
     report as report_mod,
@@ -676,6 +681,174 @@ def cmd_score(args) -> int:
     return 0 if verdict == "PUBLISH READY" else 1
 
 
+def cmd_preflight(args) -> int:
+    """Run every gate in order and print one verdict, against a dated rulebook."""
+    project = _project(args.project)
+    book = _load_json(project / "book.json")
+    title = _meta(book).title or "untitled"
+    document = _document(project)
+    scores = _load_json(project / "scorecard.json") if (project / "scorecard.json").exists() else {}
+
+    snapshot = policy.bundled()
+    if args.snapshot:
+        try:
+            snapshot = policy.load(args.snapshot)
+        except (policy.SnapshotError, OSError, ValueError) as error:
+            raise SystemExit(f"policy snapshot problem: {error}") from error
+
+    result = policy.Preflight(book=title, snapshot=snapshot, rules=list(snapshot.rules))
+
+    # 1. The rulebook itself. A compliance check against stale rules is worse
+    # than none, so this blocks rather than warns.
+    age = snapshot.age_days()
+    result.add(
+        "Policy snapshot",
+        not snapshot.stale(),
+        f"taken {snapshot.date}, {age} day(s) old"
+        + ("" if not snapshot.stale() else f"; stale beyond {policy.STALE_AFTER_DAYS} days")
+        + "; check each rule against its reference",
+    )
+
+    # 2. Manuscript and package.
+    source_report = validate.check_source(
+        book, document, _figure_assets(project), _render_cover(project, write=False)[1]
+    )
+    result.add(
+        "Manuscript structure",
+        source_report.ok,
+        "manuscript, figures and cover validate" if source_report.ok else _first(source_report),
+    )
+
+    built = project / "build" / "book.epub"
+    if built.exists():
+        package_report = validate.check_package(built)
+    else:
+        package_report = validate.Report()
+        package_report.error("package.absent", "no built EPUB; run 'cli.py build' first")
+    result.add(
+        "Built EPUB",
+        package_report.ok,
+        f"package {package_report.verdict()}" if package_report.ok else _first(package_report),
+    )
+
+    # 3. Facts.
+    ledger = _load_ledger(project, document)
+    if ledger is None:
+        result.add("Fact ledger", False, "no facts.csv; nothing backs your numbers")
+    else:
+        blocking = ledger.blocking()
+        result.add(
+            "Fact ledger",
+            ledger.clean,
+            ledger.summary() if ledger.clean else blocking[0],
+        )
+
+    # 4. Scorecard and gate.
+    log = _load_provenance(project)
+    bqi = scorecards.book_quality(
+        document,
+        package_report,
+        _render_figures(project, write=False),
+        _render_cover(project, write=False)[1],
+        scores,
+        prose.analyse(document),
+        ledger,
+    )
+    hai = scorecards.human_authenticity(log.rows, scores)
+    licence_ok = bool((project / "LICENCES.md").exists())
+    verdict, blockers = scorecards.gate(bqi, hai, package_report, licence_ok)
+    weak = [c for c in bqi.criteria if c.share < 0.7]
+    result.add(
+        "Book Quality Index",
+        bqi.total >= 90 and not weak,
+        f"{bqi.total}/100"
+        + (
+            ""
+            if bqi.total >= 90 and not weak
+            else "; lowest: " + ", ".join(f"{c.name} {c.points}/{c.maximum}" for c in weak[:2])
+        ),
+    )
+    weak_hai = [c for c in hai.criteria if c.share < 0.7]
+    result.add(
+        "Human Authenticity Index",
+        hai.total >= 90 and not weak_hai,
+        f"{hai.total}/100"
+        + (
+            ""
+            if hai.total >= 90 and not weak_hai
+            else "; lowest: " + ", ".join(f"{c.name} {c.points}/{c.maximum}" for c in weak_hai[:2])
+        ),
+    )
+    result.add("Licence log", licence_ok, "LICENCES.md present" if licence_ok else "no LICENCES.md")
+    result.add(
+        "Publish gate",
+        verdict == "PUBLISH READY",
+        verdict if verdict == "PUBLISH READY" else f"{verdict}: {blockers[0]}",
+    )
+
+    # 5. Metadata rules that can be read from the listing file.
+    listing_path = project / "listing.json"
+    if listing_path.exists():
+        listing_data = _load_json(listing_path)
+        slots = listing_data.get("description") or {}
+        keywords = [k for k in (listing_data.get("keywords") or []) if k]
+        meta = _meta(book)
+        errors, advice = listing.keyword_report(meta.title, meta.subtitle, keywords)
+        result.add(
+            "Listing metadata",
+            not errors,
+            "seven slots, no banned terms" if not errors else errors[0],
+        )
+        result.add(
+            "Description claims",
+            not _claim_problems(slots),
+            "no banned claims in the description" if not _claim_problems(slots) else _claim_problems(slots)[0],
+        )
+    else:
+        result.add("Listing metadata", False, "no listing.json; metadata has not been filled")
+        result.add("Description claims", False, "no description to audit", blocking=False)
+
+    # 6. Disclosure, from the log rather than from memory.
+    answers = provenance.answer_sheet(log)
+    undisclosed = [q for q, (answer, _why) in answers.items() if answer not in {"No", "Yes"}]
+    result.add(
+        "Disclosure answers",
+        not undisclosed and not log.errors,
+        "derived from provenance.csv"
+        if not undisclosed and not log.errors
+        else (log.errors[0] if log.errors else f"{undisclosed[0]} unanswered"),
+    )
+
+    # 7. Handoff completeness: the set exists or it does not.
+    handoff_dir = project / "handoff"
+    result.add(
+        "Deliverable set",
+        (handoff_dir / "README.md").exists(),
+        "handoff/README.md present" if (handoff_dir / "README.md").exists() else "run 'cli.py handoff'",
+        blocking=False,
+    )
+
+    print(policy.render(result).rstrip("\n"))
+    out = policy.write(result, project)
+    print(f"\nWrote {out}")
+    return 0 if result.ok else 1
+
+
+def _first(report) -> str:
+    for item in getattr(report, "items", []):
+        if not getattr(item, "ok", True):
+            return f"{item.code}: {item.message}"
+    return "unknown problem"
+
+
+def _claim_problems(slots: dict) -> list[str]:
+    text = " ".join(
+        " ".join(value) if isinstance(value, list) else str(value or "")
+        for value in slots.values()
+    )
+    return listing.audit_text(text)
+
+
 def cmd_prose(args) -> int:
     project = _project(args.project)
     document = _document(project)
@@ -1045,6 +1218,15 @@ def main(argv: list[str] | None = None) -> int:
         help="assemble the numbered deliverable set into handoff/",
     )
 
+    pre = sub.add_parser(
+        "preflight",
+        parents=[common],
+        help="run every gate in order against a dated KDP policy snapshot",
+    )
+    pre.add_argument(
+        "--snapshot", default=None, help="policy snapshot JSON to use instead of the bundled one"
+    )
+
     facts_parser = sub.add_parser(
         "facts",
         help="audit the fact ledger against every checkable claim in the manuscript",
@@ -1107,6 +1289,7 @@ def main(argv: list[str] | None = None) -> int:
         "blueprint": cmd_blueprint,
         "facts": cmd_facts,
         "handoff": cmd_handoff,
+        "preflight": cmd_preflight,
         "provenance": cmd_provenance,
     }
     return handlers[args.command](args)
