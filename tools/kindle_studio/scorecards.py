@@ -42,7 +42,14 @@ class Scorecard:
         return sorted(self.criteria, key=lambda c: c.share)[:count]
 
 
-def book_quality(document, package_report, figures: list, cover_png: bytes | None, scores: dict) -> Scorecard:
+def book_quality(
+    document,
+    package_report,
+    figures: list,
+    cover_png: bytes | None,
+    scores: dict,
+    prose_report=None,
+) -> Scorecard:
     """Book Quality Index, 100 points.
 
     Criteria that can be measured from the build are measured. Criteria that
@@ -69,11 +76,21 @@ def book_quality(document, package_report, figures: list, cover_png: bytes | Non
         f"{len(figures)} figures, {figures_per_chapter:.0%} of chapters illustrated",
     )
     readability = scores.get("readability_pass")
+    grade = getattr(prose_report, "grade", 0.0)
+    level_fits = 7.0 <= grade <= 9.0
+    voice_points = (6 if readability else 2) + (4 if level_fits else 1)
+    if prose_report is None:
+        voice_points = 10 if readability else 4
     card.add(
         "Readability and voice",
-        10 if readability else 4,
+        min(10, voice_points),
         10,
-        "author-confirmed read-aloud pass recorded" if readability else "no read-aloud pass recorded in scorecard.json",
+        (
+            f"reading grade {grade:.1f} is inside the 7-9 band; "
+            if level_fits
+            else (f"reading grade {grade:.1f} is outside the 7-9 band; " if grade else "")
+        )
+        + ("author confirmed the read-aloud pass" if readability else "no read-aloud pass recorded yet"),
     )
     ledger = scores.get("fact_ledger_clean")
     card.add(

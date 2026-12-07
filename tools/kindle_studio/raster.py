@@ -11,6 +11,7 @@ no bitmap text, so nothing in a figure or a cover can render as pixel blocks.
 
 from __future__ import annotations
 
+import math
 import struct
 import zlib
 from dataclasses import dataclass
@@ -80,26 +81,51 @@ class Canvas:
             self.pixels[i : i + 3] = bytes(color)
 
     def rect(self, x: int, y: int, w: int, h: int, color: RGB, radius: int = 0) -> None:
+        """Fill a rectangle, optionally with rounded corners.
+
+        A rounded rectangle is the union of three horizontal bands, and each
+        row of a corner band is one run of pixels centred on the box. Testing
+        pixels against the corner circles one at a time is not the same shape:
+        the middle of the band belongs to neither circle, so the corners were
+        cut and the ends bulged into caps.
+        """
         s = self.scale
         x0, y0 = int(x * s), int(y * s)
         x1, y1 = int((x + w) * s), int((y + h) * s)
-        r = radius * s
+        if x1 <= x0 or y1 <= y0:
+            return
+        r = min(radius * s, (x1 - x0) / 2, (y1 - y0) / 2)
         rgb = bytes(color)
-        px_start = max(0, x0)
-        px_end = min(self.pw, x1)
-        for py in range(max(0, y0), min(self.ph, y1)):
-            row = py * self.pw
-            if r > 0 and not (y0 + r <= py < y1 - r):
-                cy = y0 + r if py < y0 + r else y1 - r - 1
-                for px in range(px_start, px_end):
-                    cx = x0 + r if px < x0 + r else x1 - r - 1
-                    if (px - cx) ** 2 + (py - cy) ** 2 > r * r:
-                        continue
-                    i = (row + px) * 3
-                    self.pixels[i : i + 3] = rgb
-                continue
-            i = (row + px_start) * 3
-            self.pixels[i : i + (px_end - px_start) * 3] = rgb * (px_end - px_start)
+
+        def span(py: int, left: int, right: int) -> None:
+            start = max(left, 0)
+            end = min(right, self.pw)
+            if end <= start:
+                return
+            i = (py * self.pw + start) * 3
+            self.pixels[i : i + (end - start) * 3] = rgb * (end - start)
+
+        if r < 1:
+            for py in range(max(y0, 0), min(y1, self.ph)):
+                span(py, x0, x1)
+            return
+
+        top_end = y0 + r
+        bottom_start = y1 - r
+        for py in range(max(y0, 0), min(y1, self.ph)):
+            if py < top_end:
+                dy = top_end - py
+            elif py >= bottom_start:
+                dy = py - bottom_start + 1
+            else:
+                dy = 0
+            if dy <= 0:
+                inset = 0
+            elif dy >= r:
+                inset = int(r)
+            else:
+                inset = int(round(r - math.sqrt(max(0.0, r * r - dy * dy))))
+            span(py, x0 + inset, x1 - inset)
 
     def stroke_rect(
         self, x: int, y: int, w: int, h: int, color: RGB, thickness: int = 1, radius: int = 0

@@ -23,6 +23,8 @@ could encounter in a previously released version.
 
 ### Added
 
+- **Kindle Author Studio prose report** — `prose` measures reading ease and grade per chapter and flags stock phrases, template constructions, repeated sentence openers, long sentences and walls of text. It reports; it never rewrites your sentences.
+- **Kindle Author Studio demo project** — `demo` writes a complete illustrated sample so every command can be run before you start your own manuscript.
 - **Kindle Author Studio** — a command-line toolkit in `tools/kindle_studio/` that turns a manuscript into a KDP-ready EPUB 3, three typographic cover concepts at the correct 1.6:1 ratio, code-drawn figures, a package validator, publish-gate scorecards, a derived AI-disclosure answer sheet and an HTML report. See [the guide](docs/kindle-studio.md). It produces structure, art and checks only; the manuscript stays the author's own writing.
 
 ---

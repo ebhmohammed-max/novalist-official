@@ -284,6 +284,54 @@ Exit codes: `0` clean, `1` blocked, `2` usage.
 
 ---
 
+## Prose quality
+
+`prose` measures the manuscript and changes nothing. It counts syllables,
+splits sentences (guarding the usual false stops in "Dr.", "e.g.", "Fig."),
+and reports a Flesch reading ease and grade per chapter and for the whole book.
+
+```
+python3 tools/kindle_studio/cli.py prose --project book/
+```
+
+It flags seven things, each with the count and an example: stock phrases that
+appear in almost every AI-drafted manuscript (`prose.generic`), template
+constructions such as "not just X but Y" (`prose.crutch`), sentences that open
+with the same two words (`prose.repeated-openers`), sentences over 28 words,
+paragraphs over 140 words, a reading grade outside the 7–9 band, and, when you
+ask for them, adverb density and em-dash density.
+
+Two design choices matter:
+
+- **The phrase list is short and specific.** A linter that flags every adverb
+  teaches you to ignore it; one that flags "in today's fast-paced world" does
+  not. The adverbs and em dashes are reported as counts, not as faults.
+- **It never rewrites a sentence.** The words stay the author's. The output is a
+  list of places to look, which is the only honest thing a program can offer
+  about prose.
+
+The reading grade feeds the "Readability and voice" criterion in the Book
+Quality Index, so a book written at grade 4 loses points against the 7–9 target
+until it is either rewritten or the target is consciously abandoned. Inside the
+band, the score still depends on the author's own read-aloud confirmation in
+`scorecard.json`.
+
+---
+
+## Trying it without a book
+
+```
+python3 tools/kindle_studio/cli.py demo --project demo/
+```
+
+`demo` writes a small complete project — a 422-word illustrated guide, figure
+specs, three cover concepts, a full provenance log, a passing scorecard and a
+`LICENCES.md` — so you can run `figures`, `cover`, `build`, `prose`, `score` and
+`report` in order and see every artefact before you commit your own manuscript.
+Delete the folder when you are done with it.
+
+---
+
 ## Before you click publish
 
 1. Run `build` and `score`, and fix everything they list.

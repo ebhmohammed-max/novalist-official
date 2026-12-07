@@ -12,6 +12,7 @@ import base64
 import datetime
 import html
 
+from . import prose as prose_mod
 from . import scorecards, validate
 
 STYLE = """
@@ -136,6 +137,7 @@ def build(
     answers: dict,
     listing_html: str,
     provenance_rows: int,
+    prose_report=None,
 ) -> str:
     title = meta.get("title", "Untitled")
     subtitle = meta.get("subtitle", "")
@@ -241,6 +243,47 @@ def build(
         "component was made, update the log, and regenerate the report before you "
         "answer the questions in KDP.</p>"
     )
+
+    # ── prose ──────────────────────────────────────────────────────────────
+    if prose_report is not None:
+        parts.append("<h2>Prose quality</h2>")
+        parts.append(
+            f'<p class="meta">{_esc(prose_report.summary())}</p>'
+        )
+        parts.append(
+            "<table><thead><tr><th>Chapter</th><th>Words</th><th>Avg sentence</th>"
+            "<th>Over 28 words</th><th>Grade</th></tr></thead><tbody>"
+        )
+        for chapter in prose_report.chapters:
+            parts.append(
+                "<tr>"
+                f"<td>{_esc(chapter.title)}</td>"
+                f'<td class="num">{chapter.words:,}</td>'
+                f'<td class="num">{chapter.avg_sentence:.1f}</td>'
+                f'<td class="num">{chapter.long_sentences}</td>'
+                f'<td class="num">{chapter.grade:.1f}</td></tr>'
+            )
+        parts.append("</tbody></table>")
+        if prose_report.findings:
+            parts.append('<ul class="findings">')
+            for finding in prose_report.findings:
+                parts.append(
+                    f'<li class="warning"><code>{_esc(finding.code)}</code> '
+                    f"{_esc(finding.message)}"
+                    + "".join(
+                        f'<br><span class="meta">"{_esc(example)}"</span>'
+                        for example in finding.examples[:2]
+                        if example and example not in finding.message
+                    )
+                    + "</li>"
+                )
+            parts.append("</ul>")
+        else:
+            parts.append("<p>Nothing flagged. That is a measurement, not a verdict.</p>")
+        parts.append(
+            '<p class="meta">These are places to look, not edits to make. The words '
+            "stay the author's; rewrite only the ones they agree with.</p>"
+        )
 
     # ── figures ────────────────────────────────────────────────────────────
     parts.append("<h2>Figures</h2>")

@@ -1,0 +1,61 @@
+{
+  "figures": [
+    {
+      "id": "f-steps",
+      "kind": "steps",
+      "title": "Four decisions, in order",
+      "subtitle": "Each one removes work from the next.",
+      "palette": "slate",
+      "width": 1200,
+      "caption": "Figure 1. The four decisions that make a kitchen quieter.",
+      "alt": "A four-stage numbered list from clearing the counter to writing one note, each with the job it does.",
+      "items": [
+        {"title": "Clear the counter", "body": "Remove everything not used in the next hour."},
+        {"title": "Choose one pan", "body": "One pan forces a decision instead of leaving options open."},
+        {"title": "Cook to a timer", "body": "Timing replaces tasting, which is where beginners drift."},
+        {"title": "Write one line", "body": "A note about what changed makes the next attempt faster."}
+      ]
+    },
+    {
+      "id": "f-compare",
+      "kind": "compare",
+      "title": "The same dinner, two ways",
+      "palette": "warm",
+      "width": 1100,
+      "caption": "Figure 2. What the plan changes is mostly cleanup.",
+      "alt": "A two-column comparison of an unplanned dinner against a planned one, row by row.",
+      "headers": ["Without a plan", "With one decision made"],
+      "items": [
+        {"left": "Open the fridge and improvise", "right": "Choose one recipe before you are hungry"},
+        {"left": "Three pans, none of them clean", "right": "One pan, cleaned and ready"},
+        {"left": "Eighteen minutes of washing up", "right": "Four minutes of washing up"}
+      ]
+    },
+    {
+      "id": "f-flow",
+      "kind": "flow",
+      "title": "How a night gets planned",
+      "palette": "ink",
+      "width": 1200,
+      "caption": "Figure 3. Four boxes, one of which you keep skipping.",
+      "alt": "A four-box pipeline from picking a recipe to resetting the pan, joined by arrows.",
+      "items": [
+        {"title": "Pick", "body": "One recipe, chosen earlier."},
+        {"title": "Prep", "body": "Cut and measured first."},
+        {"title": "Cook", "body": "No phone, no substitutions."},
+        {"title": "Reset", "body": "Pan cleaned before you sit."}
+      ]
+    },
+    {
+      "id": "f-callout",
+      "kind": "callout",
+      "title": "The rule",
+      "statement": "One line after every meal.",
+      "body": "Not a rating. Not a journal. What changed, and what you would do differently.",
+      "palette": "jade",
+      "width": 1100,
+      "caption": "Figure 4. The smallest habit that compounds.",
+      "alt": "A highlighted sentence stating that one written line follows every meal, with one supporting line."
+    }
+  ]
+}

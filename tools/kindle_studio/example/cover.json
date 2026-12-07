@@ -1,0 +1,32 @@
+{
+  "concepts": [
+    {
+      "concept": "bar",
+      "layout": "bar",
+      "palette": "midnight",
+      "title_lines": ["Quiet", "Kitchen"],
+      "subtitle": "Four decisions that make weeknight cooking calmer",
+      "author": "Ada Fenwick",
+      "kicker": "A practical guide"
+    },
+    {
+      "concept": "band",
+      "layout": "stack",
+      "palette": "paper",
+      "title_lines": ["Quiet", "Kitchen"],
+      "subtitle": "Four decisions that make weeknight cooking calmer",
+      "author": "Ada Fenwick",
+      "kicker": "A practical guide"
+    },
+    {
+      "concept": "frame",
+      "layout": "frame",
+      "palette": "jade",
+      "title_lines": ["Quiet", "Kitchen"],
+      "subtitle": "Four decisions that make weeknight cooking calmer",
+      "author": "Ada Fenwick",
+      "kicker": "A practical guide"
+    }
+  ],
+  "chosen": "bar"
+}

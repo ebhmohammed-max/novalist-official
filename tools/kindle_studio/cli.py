@@ -21,8 +21,15 @@ Commands, run from the repo root:
     python tools/kindle_studio/cli.py check
         Validate the manuscript, figures and cover without writing an EPUB.
 
+    python tools/kindle_studio/cli.py demo --project /tmp/demo
+        Copy the worked example there and try the whole pipeline in a minute.
+
     python tools/kindle_studio/cli.py score
         Score the book and print the publish gate.
+
+    python tools/kindle_studio/cli.py prose
+        Measure reading grade, sentence length and stock phrasing. Advisory
+        only: it tells the author where to look, it never rewrites a line.
 
     python tools/kindle_studio/cli.py report
         One HTML readout of everything: build/report.html
@@ -52,6 +59,7 @@ from tools.kindle_studio import (  # noqa: E402
     listing,
     matter,
     manuscript,
+    prose,
     provenance,
     report as report_mod,
     scorecards,
@@ -450,7 +458,10 @@ def cmd_score(args) -> int:
         package_report.error("package.absent", "no built EPUB; run 'cli.py build' first")
 
     log = _load_provenance(project)
-    bqi = scorecards.book_quality(document, package_report, figure_assets, cover_png, scores)
+    prose_report = prose.analyse(document)
+    bqi = scorecards.book_quality(
+        document, package_report, figure_assets, cover_png, scores, prose_report
+    )
     hai = scorecards.human_authenticity(log.rows, scores)
     licence_ok = bool((project / "LICENCES.md").exists())
     verdict, blockers = scorecards.gate(bqi, hai, package_report, licence_ok)
@@ -467,6 +478,14 @@ def cmd_score(args) -> int:
     for error in log.errors:
         print(f"  provenance: {error}")
     return 0 if verdict == "PUBLISH READY" else 1
+
+
+def cmd_prose(args) -> int:
+    project = _project(args.project)
+    document = _document(project)
+    report = prose.analyse(document)
+    print(prose.render(report))
+    return 0
 
 
 def cmd_provenance(args) -> int:
@@ -506,7 +525,10 @@ def cmd_report(args) -> int:
     )
     source_report = validate.check_source(book, document, _figure_assets(project), cover_png)
     log = _load_provenance(project)
-    bqi = scorecards.book_quality(document, package_report, figure_assets, cover_png, scores)
+    prose_report = prose.analyse(document)
+    bqi = scorecards.book_quality(
+        document, package_report, figure_assets, cover_png, scores, prose_report
+    )
     hai = scorecards.human_authenticity(log.rows, scores)
     licence_ok = bool((project / "LICENCES.md").exists())
     verdict, blockers = scorecards.gate(bqi, hai, package_report, licence_ok)
@@ -569,6 +591,7 @@ def cmd_report(args) -> int:
         answers=answers,
         listing_html=listing_html,
         provenance_rows=len(log.rows),
+        prose_report=prose_report,
     )
     out = project / "build" / "report.html"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -582,6 +605,72 @@ def _absent_package_report() -> validate.Report:
     report = validate.Report()
     report.error("package.absent", "no built EPUB yet; run 'cli.py build'")
     return report
+
+
+def cmd_demo(args) -> int:
+    """Build the worked example into a temporary folder, so nothing lands in git."""
+    import shutil
+    import tempfile
+
+    source = Path(__file__).resolve().parent / "example"
+    target = Path(args.project).resolve() if args.project else Path(tempfile.mkdtemp()) / "book"
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "figures").mkdir(exist_ok=True)
+    (target / "cover").mkdir(exist_ok=True)
+
+    shutil.copy(source / "manuscript.md", target / "manuscript.md")
+    shutil.copy(source / "figures.json", target / "figures" / "specs.json")
+    shutil.copy(source / "cover.json", target / "cover" / "concepts.json")
+    (target / "book.json").write_text(
+        json.dumps(
+            {
+                "book": {
+                    "title": "Quiet Kitchen",
+                    "subtitle": "Four decisions that make weeknight cooking calmer",
+                    "author": "Ada Fenwick",
+                    "language": "en",
+                    "book_code": "KAS-DEMO",
+                    "edition": "First edition",
+                    "year": 0,
+                    "copyright_holder": "Ada Fenwick",
+                },
+                "disclosure": {"ai_text": "No", "ai_images": "No", "ai_translation": "No"},
+                "overrides": {},
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (target / "scorecard.json").write_text(
+        json.dumps(
+            {
+                "readability_pass": True,
+                "fact_ledger_clean": True,
+                "look_inside_pass": True,
+                "packaging_pass": True,
+                "promise_pass": True,
+                "original_assets": 5,
+                "voice_profile_pass": True,
+                "concrete_detail_pass": True,
+                "original_framework": True,
+                "filler_check_pass": True,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    provenance.write_template(target / "provenance.csv", chapters=7, figures=["f-steps", "f-compare", "f-flow", "f-callout"])
+    (target / "LICENCES.md").write_text(
+        "# Licences\n\n"
+        "Every figure and the cover in this project were drawn by "
+        "tools/kindle_studio. There is no third-party image, icon or font.\n",
+        encoding="utf-8",
+    )
+    print(f"Example project written to {target}")
+    print("The example is a short demonstration, not a book. It will score low on length, on purpose.")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -609,7 +698,17 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("cover", parents=[common], help="render cover concepts to PNG")
     sub.add_parser("build", parents=[common], help="assemble and validate the EPUB")
     sub.add_parser("check", parents=[common], help="validate the manuscript without building")
+    sub.add_parser(
+        "demo",
+        parents=[common],
+        help="write the worked example to a folder and try the pipeline",
+    )
     sub.add_parser("score", parents=[common], help="score the book and print the publish gate")
+    sub.add_parser(
+        "prose",
+        parents=[common],
+        help="measure reading level, sentence length and stock phrasing",
+    )
     sub.add_parser("report", parents=[common], help="write build/report.html")
 
     prov = sub.add_parser("provenance", parents=[common], help="authorship log and disclosure answers")
@@ -623,7 +722,9 @@ def main(argv: list[str] | None = None) -> int:
         "cover": cmd_cover,
         "build": cmd_build,
         "check": cmd_check,
+        "demo": cmd_demo,
         "score": cmd_score,
+        "prose": cmd_prose,
         "report": cmd_report,
         "provenance": cmd_provenance,
     }

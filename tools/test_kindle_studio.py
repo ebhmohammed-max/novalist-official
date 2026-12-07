@@ -27,6 +27,7 @@ from tools.kindle_studio import (  # noqa: E402
     listing,
     manuscript,
     matter,
+    prose,
     provenance,
     scorecards,
     strokes,
@@ -48,6 +49,33 @@ class StrokeFaceTests(unittest.TestCase):
             "0123456789 .,;:!?'\"-_()/&+*"
         )
         self.assertEqual(strokes.covers(needed), "")
+
+    def test_glyphs_sit_inside_their_advance(self):
+        """No glyph may overrun its box or float in the middle of it.
+
+        A right bearing of about 0.08 em is what separates words from letters.
+        When a glyph overshoots its advance it collides with the next one; when
+        it carries too much bearing on both sides, words break apart ("c lear").
+        """
+        for char, paths in strokes.GLYPHS.items():
+            points = [point for path in paths for point in path]
+            if not points:
+                continue
+            left = min(point[0] for point in points)
+            right = max(point[0] for point in points)
+            advance = strokes.advance(char)
+            with self.subTest(char=char):
+                self.assertGreaterEqual(left, -0.05)
+                self.assertLessEqual(right, advance + 0.02)
+                # A thin stem such as I is centred, so equal bearings are
+                # right; a wide glyph with a big bearing is a hole in the word.
+                if char.isalnum() and (right - left) > 0.15:
+                    self.assertLess(left, 0.10)
+                    self.assertLess(advance - right, 0.10)
+
+    def test_advance_and_measure_agree(self):
+        self.assertAlmostEqual(strokes.measure("abc", 100, 0), sum(
+            strokes.advance(c) for c in "abc") * 100)
 
     def test_rare_symbols_are_reported_not_crashed(self):
         self.assertEqual(strokes.covers("$%"), "$%")
@@ -107,6 +135,43 @@ class RasterTests(unittest.TestCase):
         canvas.rect(2, 2, 4, 4, (0, 0, 0))
         out = canvas.downsample()[2]
         self.assertEqual(out[(5 * 10 + 5) * 3 : (5 * 10 + 5) * 3 + 3], bytes((0, 0, 0)))
+
+    def test_rounded_rect_fills_its_whole_body(self):
+        """A rounded rectangle is a solid shape, not a frame of end-caps.
+
+        The first implementation tested pixels against the four corner circles
+        and dropped everything between them: the ends bulged into caps and the
+        top and bottom edges were cut, which showed up as "ears" on every panel
+        of every figure.
+        """
+        canvas = Canvas(80, 40, background=(255, 255, 255), scale=1)
+        canvas.rect(10, 10, 60, 20, (0, 0, 0), radius=6)
+
+        def filled(x, y):
+            i = (y * canvas.pw + x) * 3
+            return tuple(canvas.pixels[i : i + 3]) == (0, 0, 0)
+
+        # The straight middle band is solid edge to edge.
+        for y in range(16, 24):
+            for x in range(10, 70):
+                self.assertTrue(filled(x, y), f"hole at {x},{y}")
+        # The corner bands are solid between their two arcs, which is the part
+        # the circle-by-circle test missed.
+        for y in (10, 11, 12, 13, 14):
+            for x in range(20, 60):
+                self.assertTrue(filled(x, y), f"hole in top band at {x},{y}")
+        # Corners are actually rounded, and nothing spills outside the box.
+        self.assertFalse(filled(10, 10))
+        self.assertFalse(filled(69, 10))
+        self.assertFalse(filled(10, 29))
+        self.assertFalse(filled(69, 29))
+        self.assertFalse(filled(9, 20))
+        self.assertFalse(filled(70, 20))
+
+    def test_rect_radius_is_clamped_to_the_shorter_side(self):
+        canvas = Canvas(40, 20, background=(255, 255, 255), scale=1)
+        canvas.rect(5, 5, 30, 8, (0, 0, 0), radius=99)
+        self.assertEqual(canvas.pixels[((7 * canvas.pw) + 20) * 3 :][:3], bytes((0, 0, 0)))
 
     def test_display_text_advances_the_cursor(self):
         canvas = Canvas(400, 100, background=(255, 255, 255), scale=1)
@@ -768,6 +833,148 @@ class ScorecardTests(unittest.TestCase):
             {"original_assets": 5},
         )
         self.assertGreater(authored.total, generated.total)
+
+
+# ── prose ─────────────────────────────────────────────────────────────────────
+class ProseTests(unittest.TestCase):
+    def test_syllables_counts_vowel_groups(self):
+        for word, expected in (
+            ("cat", 1),
+            ("roast", 1),
+            ("kitchen", 2),
+            ("method", 2),
+            ("temperature", 4),
+            ("simplicity", 4),
+            ("a", 1),
+        ):
+            self.assertEqual(prose.syllables(word), expected, word)
+
+    def test_syllables_never_returns_zero(self):
+        self.assertEqual(prose.syllables(""), 0)
+        self.assertEqual(prose.syllables("rhythm"), 1)
+        self.assertGreaterEqual(prose.syllables("'"), 0)
+
+    def test_sentence_split_survives_abbreviations(self):
+        text = "Dr. Rao tried it. It worked, e.g. on high heat. Then it failed!"
+        parts = prose.sentences(text)
+        self.assertEqual(len(parts), 3, parts)
+        self.assertTrue(parts[0].startswith("Dr. Rao"))
+        self.assertIn("e.g.", parts[1])
+
+    def test_sentence_split_keeps_quotes_with_sentence(self):
+        parts = prose.sentences('He said, "Turn it down." Then he left.')
+        self.assertEqual(len(parts), 2, parts)
+        self.assertIn('"Turn it down."', parts[0])
+
+    def test_flesch_of_a_short_plain_text_is_easy(self):
+        ease, grade = prose.flesch(20, 4, 24)
+        self.assertGreater(ease, 60)
+        self.assertLess(grade, 8)
+
+    def test_flesch_of_empty_text_is_zero(self):
+        self.assertEqual(prose.flesch(0, 0, 0), (0.0, 0.0))
+
+    def _document(self, body: str):
+        return manuscript.parse(f"# Chapter One\n{body}\n")
+
+    def test_analyse_reports_totals(self):
+        report = prose.analyse(
+            self._document("The pan was hot. The oil moved. The salt went in.")
+        )
+        self.assertEqual(report.words, 11)
+        self.assertEqual(report.sentences, 3)
+        self.assertEqual(len(report.chapters), 1)
+        self.assertEqual(report.chapters[0].avg_sentence, 3.7)
+
+    def test_generic_phrase_is_flagged(self):
+        report = prose.analyse(
+            self._document("In today's fast-paced world the pan matters. Heat it.")
+        )
+        codes = [finding.code for finding in report.findings]
+        self.assertIn("prose.generic", codes)
+        finding = next(f for f in report.findings if f.code == "prose.generic")
+        self.assertIn("fast-paced", finding.message)
+
+    def test_crutch_construction_is_flagged(self):
+        report = prose.analyse(
+            self._document("This is not just cooking but timing. Watch the pan.")
+        )
+        self.assertIn("prose.crutch", [f.code for f in report.findings])
+
+    def test_repeated_opener_is_flagged(self):
+        report = prose.analyse(
+            self._document("It is hot. It is loud. It is fast. It is done.")
+        )
+        finding = next(f for f in report.findings if f.code == "prose.repeated-openers")
+        self.assertIn("it is", finding.message)
+
+    def test_long_sentence_is_flagged(self):
+        long_sentence = " ".join(["the pan"] * 20) + "."
+        report = prose.analyse(self._document(f"{long_sentence} Short one here."))
+        findings = {f.code: f for f in report.findings}
+        self.assertIn("prose.long-sentences", findings)
+        self.assertGreater(report.long_ratio, 0)
+
+    def test_wall_of_text_is_flagged(self):
+        wall = " ".join(["salt"] * 150) + "."
+        report = prose.analyse(self._document(wall))
+        self.assertIn("prose.wall-of-text", [f.code for f in report.findings])
+
+    def test_clean_prose_is_not_flagged_for_generic_or_crutch(self):
+        report = prose.analyse(
+            self._document(
+                "Heat the pan. Add the oil. Wait until it shimmers. "
+                "Put the fish in, skin down. Leave it alone."
+            )
+        )
+        codes = [finding.code for finding in report.findings]
+        self.assertNotIn("prose.generic", codes)
+        self.assertNotIn("prose.crutch", codes)
+        self.assertNotIn("prose.wall-of-text", codes)
+
+    def test_advisory_only_never_raises_on_a_large_grade_gap(self):
+        report = prose.analyse(self._document("Cat sat. Hat sat."))
+        self.assertIn("prose.reading-level", [f.code for f in report.findings])
+        self.assertLess(report.grade, 7)
+
+    def test_summary_is_one_line(self):
+        report = prose.analyse(self._document("The pan was hot."))
+        summary = report.summary()
+        self.assertNotIn("\n", summary)
+        self.assertIn("grade", summary)
+        self.assertIn("words", summary)
+
+    def test_render_lists_the_findings(self):
+        report = prose.analyse(
+            self._document("In today's fast-paced world it is fine. It is fine.")
+        )
+        text = prose.render(report)
+        self.assertIn("Prose", text)
+
+    def test_report_grade_feeds_the_readability_criterion(self):
+        document = manuscript.parse(
+            "# Chapter One\nThe pan was hot. The oil moved. The salt went in.\n"
+        )
+        report = prose.analyse(document)
+        self.assertLess(report.grade, 7.0)
+
+        class Package:
+            ok = True
+
+            def verdict(self):
+                return "PASS"
+
+        without = scorecards.book_quality(document, Package(), [], None, {})
+        with_report = scorecards.book_quality(
+            document, Package(), [], None, {}, prose_report=report
+        )
+
+        def readability(card):
+            return next(c for c in card.criteria if c.name.startswith("Readability"))
+
+        self.assertNotIn("reading grade", readability(without).evidence)
+        self.assertIn(f"{report.grade:.1f}", readability(with_report).evidence)
+        self.assertLess(readability(with_report).points, readability(without).points)
 
 
 # ── listing kit ─────────────────────────────────────────────────────────────
