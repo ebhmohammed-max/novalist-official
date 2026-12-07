@@ -495,6 +495,49 @@ and **names the claim**; a ticked box with no `facts.csv` scores 6, and says why
 
 ---
 
+## The deliverable set
+
+A project accumulates files in the order the tools wrote them, which is not the
+order anyone reads them in. `handoff` assembles the twelve numbered deliverables
+into `handoff/`, one document each plus an index:
+
+```
+python3 tools/kindle_studio/cli.py handoff
+```
+
+| # | Deliverable | Built from |
+| --- | --- | --- |
+| 01 | Niche research dossier | `niche.json` |
+| 02 | Winning book analysis and concept DNA | `niche.json` |
+| 03 | Pen name and brand kit | `book.json` |
+| 04 | Book blueprint | `blueprint.json` |
+| 05 | Fact ledger | `facts.csv` |
+| 06 | Formatted EPUB | `build/book.epub` |
+| 07 | KDP listing kit | `listing.json` |
+| 08 | Cover concepts | `cover/` |
+| 09 | Visuals and style guide | `figures/` |
+| 10 | Launch plan | `launch.md` |
+| 11 | Book tracker | `tracker.md` |
+| 12 | Compliance and provenance | `provenance.csv` |
+
+Every document carries one of four status words, and the index counts them:
+
+- **ready** — the source exists and passes the check the toolkit applies to it.
+- **draft** — the source exists and does not pass.
+- **template** — the file is the blank the toolkit wrote for you.
+- **missing** — there is no source at all.
+
+The last one is the point. A folder whose `06_Formatted_EPUB.md` says *not
+available yet, run `cli.py build`* is worth more than one where the gap is
+papered over, and `handoff` will not invent a section to fill a hole. It exits
+non-zero while anything is missing, so the set is also a checklist.
+
+Launch plan and tracker are always `template` rather than `missing`: they are
+your files, and the toolkit writes the skeleton and the mechanical checkboxes
+without writing the plan.
+
+---
+
 ## Before you click publish
 
 1. Run `build` and `score`, and fix everything they list.

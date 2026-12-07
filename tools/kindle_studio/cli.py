@@ -38,6 +38,10 @@ Commands, run from the repo root:
         Score a niche dossier against the evidence you collected, refusing a
         claim labelled VERIFIED that has no source and date.
 
+    python tools/kindle_studio/cli.py handoff
+        Assemble the twelve numbered deliverables into handoff/, saying plainly
+        which are finished, which are drafts and which do not exist yet.
+
     python tools/kindle_studio/cli.py facts --template
         Extract every checkable claim (numbers, money, dates, measures) into
         facts.csv. A claim with no basis recorded blocks the build.
@@ -70,6 +74,7 @@ from tools.kindle_studio import (  # noqa: E402
     epub,
     facts,
     figures as figures_mod,
+    handoff as handoff_mod,
     listing,
     matter,
     manuscript,
@@ -390,6 +395,18 @@ def cmd_init(args) -> int:
     provenance.write_template(
         project / "provenance.csv", chapters=1, figures=["fig-01-method"]
     )
+    # The plan and the tracker are the author's own files. Scaffolding them empty
+    # is honest: the toolkit will not write a launch plan on the author's behalf.
+    (project / "launch.md").write_text(
+        "# Launch plan\n\nWrite this yourself. `cli.py handoff` lists the checks that\n"
+        "are mechanical; the rest is a judgement about your readers.\n",
+        encoding="utf-8",
+    )
+    (project / "tracker.md").write_text(
+        "# Book tracker\n\n| Book | Stage | Gate | What failed | What to change |\n"
+        "| --- | --- | --- | --- | --- |\n| | | | | |\n",
+        encoding="utf-8",
+    )
     print(f"Scaffolded {book_rel}")
     print("Next: fill manuscript.md, run 'cli.py figures', then 'cli.py cover', then 'cli.py build'.")
     return 0
@@ -405,6 +422,17 @@ def _load_ledger(project: Path, document=None):
     except facts.FactError as error:
         raise SystemExit(f"fact ledger problem: {error}") from error
     return facts.audit(document, rows)
+
+
+def cmd_handoff(args) -> int:
+    """Assemble the numbered deliverable set into handoff/."""
+    project = _project(args.project)
+    result = handoff_mod.build(project)
+    written = handoff_mod.write(result)
+    print(handoff_mod.readme(result).rstrip("\n"))
+    print()
+    print(f"Wrote {len(written)} file(s) to {project / 'handoff'}")
+    return 0 if not result.missing else 1
 
 
 def cmd_facts(args) -> int:
@@ -509,51 +537,9 @@ def cmd_blueprint(args) -> int:
             print(f"  - {gap}")
 
     out = project / "blueprint-report.md"
-    out.write_text(_blueprint_markdown(plan, document), encoding="utf-8")
+    out.write_text(blueprint_mod.markdown(plan, document), encoding="utf-8")
     print(f"\nWrote {out}")
     return 0 if document is not None and not gaps else (0 if document is None and present == 0 else 1)
-
-
-def _blueprint_markdown(plan, document) -> str:
-    lines = [f"# Blueprint — {plan.book}", ""]
-    for label, value in (
-        ("Premise", plan.premise),
-        ("Reader", plan.reader),
-        ("Transformation", plan.transformation),
-    ):
-        if value:
-            lines += [f"**{label}:** {value}", ""]
-    lines += [f"**Budget:** {len(plan.chapters)} chapters, {plan.budget:,} words", ""]
-    if document is not None:
-        present, gaps = blueprint_mod.coverage(plan, document)
-        lines += [
-            f"**Coverage:** {present} of {len(plan.chapters)} chapters at 60% of budget or more",
-            "",
-        ]
-        if gaps:
-            lines += [f"- {gap}" for gap in gaps]
-            lines += [""]
-    for chapter in plan.chapters:
-        lines += [f"## {chapter.number}. {chapter.title}", ""]
-        lines += [f"*Promise:* {chapter.promise}", ""]
-        lines += [f"Budget: {chapter.budget} words", ""]
-        lines += ["| Section | Words | Purpose |", "| --- | --- | --- |"]
-        for section in chapter.sections:
-            lines.append(
-                f"| {section.title} | {section.words} | {section.purpose.replace('|', '/')} |"
-            )
-        lines += [""]
-        questions = [q for s in chapter.sections for q in s.questions]
-        if questions:
-            lines += ["**Questions for the author**", ""]
-            lines += [f"- {q}" for q in questions]
-            lines += [""]
-        facts = [f for s in chapter.sections for f in s.facts]
-        if facts:
-            lines += ["**Material the chapter must contain**", ""]
-            lines += [f"- {f}" for f in facts]
-            lines += [""]
-    return "\n".join(lines)
 
 
 def cmd_niche(args) -> int:
@@ -578,45 +564,9 @@ def cmd_niche(args) -> int:
     card = niche.score(dossier)
     verdict, blockers = niche.gate(card, dossier)
     out = path.parent / "niche-report.md"
-    out.write_text(_niche_markdown(dossier, card, verdict, blockers), encoding="utf-8")
+    out.write_text(niche.markdown(dossier, card, verdict, blockers), encoding="utf-8")
     print(f"\nWrote {out}")
     return 0 if verdict == "PROCEED" else 1
-
-
-def _niche_markdown(dossier, card, verdict: str, blockers: list[str]) -> str:
-    lines = [f"# Niche scorecard — {dossier.name}", ""]
-    if dossier.category:
-        lines += [f"Category: {dossier.category}", ""]
-    lines += [f"**{verdict}** — {card.total}/100", ""]
-    if blockers:
-        lines += ["## What is blocking it", ""]
-        lines += [f"- {blocker}" for blocker in blockers]
-        lines += [""]
-    lines += ["## Criteria", "", "| Criterion | Points | Evidence |", "| --- | --- | --- |"]
-    for criterion in card.criteria:
-        lines.append(
-            f"| {criterion.name} | {criterion.points}/{criterion.maximum} | "
-            f"{criterion.evidence.replace('|', '/')} |"
-        )
-    lines += ["", "## Evidence, claim by claim", ""]
-    for key, label, _ in niche.CRITERIA:
-        items = dossier.claims.get(key, [])
-        lines += [f"### {label}", ""]
-        if not items:
-            lines += ["No evidence recorded.", ""]
-            continue
-        for item in items:
-            source = f" — {item.source}" if item.source else ""
-            date = f" ({item.date})" if item.date else ""
-            lines.append(f"- **[{item.label}]** {item.text}{source}{date}")
-        lines += [""]
-    lines += ["## Concept DNA", "", "```", niche.concept_card(dossier).rstrip("\n"), "```", ""]
-    notes = niche.audit(dossier)
-    if notes:
-        lines += ["## Dossier notes", ""]
-        lines += [f"- {note}" for note in notes]
-        lines += [""]
-    return "\n".join(lines)
 
 
 def cmd_figures(args) -> int:
@@ -1089,6 +1039,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub.add_parser("report", parents=[common], help="write build/report.html")
 
+    sub.add_parser(
+        "handoff",
+        parents=[common],
+        help="assemble the numbered deliverable set into handoff/",
+    )
+
     facts_parser = sub.add_parser(
         "facts",
         help="audit the fact ledger against every checkable claim in the manuscript",
@@ -1150,6 +1106,7 @@ def main(argv: list[str] | None = None) -> int:
         "niche": cmd_niche,
         "blueprint": cmd_blueprint,
         "facts": cmd_facts,
+        "handoff": cmd_handoff,
         "provenance": cmd_provenance,
     }
     return handlers[args.command](args)

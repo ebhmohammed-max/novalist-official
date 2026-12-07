@@ -390,3 +390,39 @@ def template(name: str = "your niche here") -> dict:
         },
         "sources": [{"url": "", "checked": "", "notes": ""}],
     }
+
+
+def markdown(dossier, card, verdict: str, blockers: list[str]) -> str:
+    lines = [f"# Niche scorecard — {dossier.name}", ""]
+    if dossier.category:
+        lines += [f"Category: {dossier.category}", ""]
+    lines += [f"**{verdict}** — {card.total}/100", ""]
+    if blockers:
+        lines += ["## What is blocking it", ""]
+        lines += [f"- {blocker}" for blocker in blockers]
+        lines += [""]
+    lines += ["## Criteria", "", "| Criterion | Points | Evidence |", "| --- | --- | --- |"]
+    for criterion in card.criteria:
+        lines.append(
+            f"| {criterion.name} | {criterion.points}/{criterion.maximum} | "
+            f"{criterion.evidence.replace('|', '/')} |"
+        )
+    lines += ["", "## Evidence, claim by claim", ""]
+    for key, label, _ in CRITERIA:
+        items = dossier.claims.get(key, [])
+        lines += [f"### {label}", ""]
+        if not items:
+            lines += ["No evidence recorded.", ""]
+            continue
+        for item in items:
+            source = f" — {item.source}" if item.source else ""
+            date = f" ({item.date})" if item.date else ""
+            lines.append(f"- **[{item.label}]** {item.text}{source}{date}")
+        lines += [""]
+    lines += ["## Concept DNA", "", "```", concept_card(dossier).rstrip("\n"), "```", ""]
+    notes = audit(dossier)
+    if notes:
+        lines += ["## Dossier notes", ""]
+        lines += [f"- {note}" for note in notes]
+        lines += [""]
+    return "\n".join(lines)

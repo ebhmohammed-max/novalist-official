@@ -398,3 +398,45 @@ def template(book: str = "your book") -> dict:
             }
         ],
     }
+
+
+def markdown(plan, document=None) -> str:
+    lines = [f"# Blueprint — {plan.book}", ""]
+    for label, value in (
+        ("Premise", plan.premise),
+        ("Reader", plan.reader),
+        ("Transformation", plan.transformation),
+    ):
+        if value:
+            lines += [f"**{label}:** {value}", ""]
+    lines += [f"**Budget:** {len(plan.chapters)} chapters, {plan.budget:,} words", ""]
+    if document is not None:
+        present, gaps = coverage(plan, document)
+        lines += [
+            f"**Coverage:** {present} of {len(plan.chapters)} chapters at 60% of budget or more",
+            "",
+        ]
+        if gaps:
+            lines += [f"- {gap}" for gap in gaps]
+            lines += [""]
+    for chapter in plan.chapters:
+        lines += [f"## {chapter.number}. {chapter.title}", ""]
+        lines += [f"*Promise:* {chapter.promise}", ""]
+        lines += [f"Budget: {chapter.budget} words", ""]
+        lines += ["| Section | Words | Purpose |", "| --- | --- | --- |"]
+        for section in chapter.sections:
+            lines.append(
+                f"| {section.title} | {section.words} | {section.purpose.replace('|', '/')} |"
+            )
+        lines += [""]
+        questions = [q for s in chapter.sections for q in s.questions]
+        if questions:
+            lines += ["**Questions for the author**", ""]
+            lines += [f"- {q}" for q in questions]
+            lines += [""]
+        facts = [f for s in chapter.sections for f in s.facts]
+        if facts:
+            lines += ["**Material the chapter must contain**", ""]
+            lines += [f"- {f}" for f in facts]
+            lines += [""]
+    return "\n".join(lines)

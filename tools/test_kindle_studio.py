@@ -26,6 +26,7 @@ from tools.kindle_studio import (  # noqa: E402
     epub,
     facts,
     figures,
+    handoff,
     listing,
     manuscript,
     matter,
@@ -1500,6 +1501,105 @@ class FactLedgerTests(unittest.TestCase):
             self.assertTrue((project / "facts.csv").exists())
             # Blank bases block.
             self.assertEqual(cli.main(["facts", "--project", str(project)]), 1)
+
+
+# ── deliverable handoff ─────────────────────────────────────────────────────
+class HandoffTests(unittest.TestCase):
+    def test_empty_project_reports_every_deliverable_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            result = handoff.build(project)
+            self.assertEqual(len(result.items), 12)
+            # Launch plan and tracker are templates, never "missing": they are
+            # the author's own files and the toolkit writes the skeleton.
+            self.assertEqual(len(result.missing), 10)
+            templates = {i.key for i in result.items if i.status == "template"}
+            self.assertEqual(templates, {"10_Launch_Plan", "11_Book_Tracker"})
+
+    def test_missing_documents_name_the_source_they_need(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = handoff.build(Path(tmp))
+            text = result.items[0].detail
+            self.assertIn("Not available yet", text)
+            self.assertIn("niche.json", text)
+
+    def test_works_from_a_project_with_a_manuscript(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            (project / "book.json").write_text(
+                json.dumps({"book": {"title": "T", "author": "Ada"}})
+            )
+            (project / "manuscript.md").write_text("# One\nIt costs $12.\n")
+            result = handoff.build(project)
+            statuses = {item.key: item.status for item in result.items}
+            self.assertEqual(statuses["03_Pen_Name_and_Brand"], "ready")
+
+    def test_unfilled_blueprint_reads_as_template_not_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            (project / "blueprint.json").write_text(json.dumps(blueprint.template()))
+            result = handoff.build(project)
+            statuses = {item.key: item.status for item in result.items}
+            self.assertEqual(statuses["04_Book_Blueprint"], "template")
+
+    def test_broken_dossier_does_not_crash_the_set(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            (project / "niche.json").write_text("{not json")
+            result = handoff.build(project)
+            statuses = {item.key: item.status for item in result.items}
+            self.assertEqual(statuses["01_Niche_Research"], "draft")
+
+    def test_write_creates_one_file_per_deliverable_plus_readme(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            result = handoff.build(project)
+            written = handoff.write(result)
+            self.assertEqual(len(written), 13)
+            self.assertTrue((project / "handoff" / "README.md").exists())
+            self.assertTrue((project / "handoff" / "01_Niche_Research.md").exists())
+
+    def test_readme_counts_and_lists_what_is_not_finished(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = handoff.build(Path(tmp))
+            text = handoff.readme(result)
+            self.assertIn("12 deliverables", text)
+            self.assertIn("## Missing", text)
+            self.assertIn("Formatted EPUB", text)
+
+    def test_readme_explains_the_status_words(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            text = handoff.readme(handoff.build(Path(tmp)))
+            for word in ("ready", "draft", "template", "missing"):
+                self.assertIn(f"`{word}`", text)
+
+    def test_a_clean_ledger_produces_a_ready_document(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            (project / "manuscript.md").write_text("# Rules\nIt costs $12.\n")
+            (project / "facts.csv").write_text(
+                "id,claim,basis,reference,checked\n"
+                "F001,$12,measured,receipts,2026-12-07\n"
+            )
+            result = handoff.build(project)
+            item = next(i for i in result.items if i.key == "05_Fact_Ledger")
+            self.assertEqual(item.status, "ready")
+            self.assertIn("$12", item.detail)
+
+    def test_launch_plan_is_a_template_not_a_generated_plan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = handoff.build(Path(tmp))
+            item = next(i for i in result.items if i.key == "10_Launch_Plan")
+            self.assertEqual(item.status, "template")
+            self.assertIn("yours to write", item.detail)
+
+    def test_cli_writes_the_set_and_exits_one_while_anything_is_missing(self):
+        from tools.kindle_studio import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            self.assertEqual(cli.main(["handoff", "--project", str(project)]), 1)
+            self.assertTrue((project / "handoff" / "README.md").exists())
 
 
 # ── listing kit ─────────────────────────────────────────────────────────────
