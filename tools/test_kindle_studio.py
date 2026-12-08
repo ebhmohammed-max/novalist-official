@@ -3043,6 +3043,167 @@ class ImageBuildGateTests(unittest.TestCase):
             self.assertEqual(cli.main(["build", "--project", str(project)]), 0)
 
 
+class DuplicateTitleTests(unittest.TestCase):
+    """Two chapters cannot share a title, or one of them vanishes from the TOC."""
+
+    def test_two_chapters_with_the_same_title_are_refused(self):
+        text = "# One\nA paragraph of prose long enough to parse.\n\n# Two\nMore prose here.\n\n# Two\nOther prose.\n"
+        with self.assertRaises(manuscript.ManuscriptError) as caught:
+            manuscript.parse(text)
+        self.assertIn("both titled", str(caught.exception))
+        # The author needs the positions, to find the second occurrence.
+        self.assertIn("2 and 3", str(caught.exception))
+
+    def test_the_same_title_in_different_cases_is_still_a_duplicate(self):
+        text = "# The Pan\nProse.\n\n# THE PAN\nMore prose.\n"
+        with self.assertRaises(manuscript.ManuscriptError):
+            manuscript.parse(text)
+
+    def test_a_short_but_real_png_is_accepted(self):
+        # A 40x30 PNG is 96 bytes. A byte-count floor would reject real artwork.
+        self.assertEqual(len(Canvas(40, 30, background=(9, 9, 9), scale=1).to_png()), 96)
+
+    def test_the_builder_keeps_a_unique_toc(self):
+        document = manuscript.parse("# One\nProse.\n\n# Two\nMore prose.\n")
+        meta = matter.BookMeta(title="T", author="A", book_code="X")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "x.epub"
+            epub.build(document, meta, None, [], {}, out)
+            with zipfile.ZipFile(out) as archive:
+                nav = [n for n in archive.namelist() if n.endswith("nav.xhtml")][0]
+                text = archive.read(nav).decode()
+            self.assertEqual(text.count("text/c000.xhtml"), 1)
+            self.assertEqual(text.count("text/c001.xhtml"), 1)
+
+
+class EmptyChapterTests(unittest.TestCase):
+    """A heading with no text is a blank page the reader turns to."""
+
+    def book(self):
+        return {
+            "book": {"title": "T", "author": "A", "book_code": "X", "language": "en"},
+            "disclosure": {"ai_text": "No", "ai_images": "No", "ai_translation": "No"},
+        }
+
+    def test_a_heading_with_nothing_under_it_is_an_error(self):
+        document = manuscript.parse("# Full\nProse here.\n\n# Hollow\n\n# Another\nProse.\n")
+        report = validate.check_source(self.book(), document, [], None)
+        codes = [f.code for f in report.errors]
+        self.assertIn("body.empty-chapter", codes)
+        message = next(f.message for f in report.errors if f.code == "body.empty-chapter")
+        self.assertIn("Hollow", message)
+
+    def test_the_parser_records_the_empty_chapter_as_a_note(self):
+        document = manuscript.parse("# Full\nProse here.\n\n# Hollow\n")
+        self.assertEqual(len(document.notes), 1)
+        self.assertIn("Hollow", document.notes[0])
+
+    def test_a_clean_manuscript_has_no_notes(self):
+        document = manuscript.parse("# One\nProse.\n")
+        self.assertEqual(document.notes, [])
+
+
+class ImageIntegrityTests(unittest.TestCase):
+    """The renderer copies bytes it never inspects; a broken photo must not ship."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self.tmp.name) / "book"
+        (self.project / "images").mkdir(parents=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, name: str, data: bytes) -> None:
+        (self.project / "images" / name).write_bytes(data)
+
+    def test_a_truncated_png_is_an_error(self):
+        self.write("kettle.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 20)
+        report = validate.check_images(self.project)
+        self.assertIn("image.truncated", [f.code for f in report.errors])
+
+    def test_an_empty_file_is_an_error(self):
+        self.write("kettle.png", b"")
+        report = validate.check_images(self.project)
+        self.assertIn("image.empty", [f.code for f in report.errors])
+
+    def test_a_jpeg_named_png_is_an_error(self):
+        self.write("kettle.png", b"\xff\xd8\xff\xe0" + b"\x00" * 400)
+        report = validate.check_images(self.project)
+        self.assertIn("image.not-an-image", [f.code for f in report.errors])
+
+    def test_a_real_png_passes(self):
+        self.write("kettle.png", Canvas(40, 30, background=(9, 9, 9), scale=1).to_png())
+        self.assertTrue(validate.check_images(self.project).ok)
+
+    def test_build_refuses_to_write_a_book_with_a_broken_photo(self):
+        # The end-to-end shape of the bug: the package would validate cleanly.
+        from tools.kindle_studio import cli
+
+        for sub in ("figures", "cover"):
+            (self.project / sub).mkdir(parents=True)
+        (self.project / "book.json").write_text(
+            json.dumps(
+                {
+                    "book": {"title": "T", "author": "A", "book_code": "X", "language": "en"},
+                    "disclosure": {"ai_text": "No", "ai_images": "No", "ai_translation": "No"},
+                }
+            )
+        )
+        (self.project / "figures" / "specs.json").write_text(json.dumps({"figures": []}))
+        (self.project / "cover" / "concepts.json").write_text(
+            json.dumps(
+                {
+                    "concepts": [
+                        {
+                            "concept": "a",
+                            "layout": "bar",
+                            "palette": "midnight",
+                            "title_lines": ["T"],
+                            "subtitle": "S",
+                            "author": "A",
+                            "kicker": "",
+                        }
+                    ],
+                    "chosen": "",
+                }
+            )
+        )
+        (self.project / "manuscript.md").write_text(
+            "# One\nProse paragraph, long enough to be prose.\n"
+            "![A kettle](images/kettle.png)\n"
+        )
+        self.write("kettle.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 30)
+        self.assertEqual(cli.main(["build", "--project", str(self.project)]), 1)
+        self.assertFalse((self.project / "build" / "book.epub").exists())
+
+
+class PreflightWordingTests(unittest.TestCase):
+    """A failing pre-flight row must name the problem, not say 'unknown problem'."""
+
+    def test_first_names_the_code_and_message(self):
+        from tools.kindle_studio import cli
+
+        report = validate.Report()
+        report.error("body.empty-chapter", "chapter 'Hollow' has no content")
+        line = cli._first(report)
+        self.assertIn("body.empty-chapter", line)
+        self.assertIn("Hollow", line)
+        self.assertNotIn("unknown", line)
+
+    def test_first_falls_back_to_a_warning(self):
+        from tools.kindle_studio import cli
+
+        report = validate.Report()
+        report.warning("body.chapters", "only 4 body chapters")
+        self.assertIn("only 4 body chapters", cli._first(report))
+
+    def test_first_on_a_clean_report_says_so(self):
+        from tools.kindle_studio import cli
+
+        self.assertNotIn("unknown", cli._first(validate.Report()))
+
+
 class EndToEndTests(unittest.TestCase):
     def test_init_build_and_check(self):
         from tools.kindle_studio import cli

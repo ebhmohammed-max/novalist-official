@@ -279,6 +279,58 @@ def staleness(project: Path, built: Path) -> list[str]:
     return newer
 
 
+# How to tell a real picture from a file with the right name. The opening bytes
+# identify the format; the closing bytes prove the file is not a truncated
+# download. A byte-count floor was the obvious approach and was wrong: a valid
+# 40x30 PNG is 96 bytes, so any size threshold large enough to catch a broken
+# download also rejects real artwork.
+IMAGE_FORMATS = {
+    ".png": (b"\x89PNG\r\n\x1a\n", (b"IEND\xaeB`\x82",)),
+    ".jpg": (b"\xff\xd8\xff", (b"\xff\xd9",)),
+    ".jpeg": (b"\xff\xd8\xff", (b"\xff\xd9",)),
+    ".gif": (b"GIF8", (b"\x3b",)),
+    ".webp": (b"RIFF", ()),
+}
+
+
+def check_images(project: Path) -> Report:
+    """Read the bytes in images/ and refuse anything that is not a whole picture.
+
+    The renderer copies a file into the EPUB whatever it contains. A truncated
+    download or a text file with the right suffix therefore ships as a broken
+    image, and the package stays structurally perfect — every link resolves,
+    the alt text is present — so nothing else in the toolkit can see the damage.
+    """
+    report = Report()
+    folder = project / "images"
+    if not folder.is_dir():
+        return report
+    for item in sorted(folder.iterdir()):
+        if not item.is_file() or item.suffix.lower() not in IMAGE_FORMATS:
+            continue
+        suffix = item.suffix.lower()
+        opening, closers = IMAGE_FORMATS[suffix]
+        data = item.read_bytes()
+        if not data:
+            report.error("image.empty", f"images/{item.name} is an empty file")
+            continue
+        if not data.startswith(opening):
+            report.error(
+                "image.not-an-image",
+                f"images/{item.name} does not contain {suffix[1:].upper()} data; "
+                "the file is mislabelled or corrupt, and e-readers will not draw it",
+            )
+            continue
+        if closers and not data.endswith(closers[0]):
+            report.error(
+                "image.truncated",
+                f"images/{item.name} stops before the end of the picture; the "
+                "download or the export did not finish, and the book would show "
+                "a broken image",
+            )
+    return report
+
+
 def check_source(
     book: dict,
     document,
@@ -326,6 +378,16 @@ def check_source(
         report.warning(
             "body.short-chapters",
             f"{len(short)} chapter(s) under 900 words: " + ", ".join(short[:4]),
+        )
+    # A heading with nothing under it renders as a chapter that the reader opens
+    # and finds blank. Every character in the package is still valid, so the
+    # structural check cannot see it; it has to be caught here.
+    empty = [c.title for c in document.chapters if not c.blocks and c.title]
+    for title_text in empty:
+        report.error(
+            "body.empty-chapter",
+            f"chapter {title_text!r} has no content under its heading; the reader "
+            "turns to a blank page",
         )
     named = [ref.id for c in document.chapters for ref in c.figures]
     spec_ids = {str(spec.get("id")) for spec in figure_specs}

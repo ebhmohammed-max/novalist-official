@@ -88,6 +88,24 @@ and still earned 10/10 for packaging. That is now a blocking error,
 
 The check runs on headings and body paragraphs, tables included.
 
+### One title per chapter, and no blank chapters
+
+Two chapters called *The one-pan rule* used to build without complaint. The
+book's table of contents is keyed by a slug of the title, so both entries
+pointed at the first chapter and the second one was unreachable from the
+navigation — reachable only by paging through. `blueprint.json` already refused
+duplicate titles when planning; the manuscript itself did not, and the
+manuscript is the file that actually becomes the book.
+
+`manuscript.md` now refuses them at parse time, naming both positions: *"chapters
+3 and 5 are both titled 'The one-pan rule'"*. The builder keeps its own guard as
+a backstop, because a `Document` can be assembled by other code.
+
+A heading with nothing under it was the same class of problem: a chapter that
+opens to a blank page and passes every structural check, since an empty chapter
+is valid XHTML. It is now an error, `body.empty-chapter`, in `check`, `score` and
+`preflight`, and `build` prints it as a note.
+
 ### File size is a cost, and a limit
 
 An illustrated book grows fast. Each image is stored as it is, so forty plates at
@@ -311,10 +329,24 @@ to be dropped from the EPUB while the build printed `PASS`. It no longer can:
 | `![alt](images/x.png)` with no such file | error `image.unresolved` | exits 1, names the reference |
 | empty alt text | error `image.alt` | — |
 | a file in `images/` nothing mentions | warning `image.unused` | warning |
+| a file that is not really a picture | error `image.not-an-image` | exits 1, writes nothing |
+| a picture that stops before the end | error `image.truncated` | exits 1, writes nothing |
+| a zero-byte file | error `image.empty` | exits 1, writes nothing |
 
 The build still writes the EPUB when it exits 1, because you may want to inspect
 what it produced. Do not upload it: the exit code means a photograph is missing
 from the book.
+
+The last three rows are newer. `images/` was a copy of whatever bytes were in
+it, so a half-finished download — or a JPEG saved as `.png` — went into the
+archive intact. The package then validated cleanly, because a broken picture is
+still a well-formed file reference, and the reader got a grey box. Nothing in
+the toolkit read the picture's own bytes, so nothing could notice.
+
+It reads them now. Each file must start with the signature its extension
+promises and end with that format's terminator, which is how a truncated file is
+caught: a 96-byte PNG is perfectly valid, so no size threshold would have
+worked — an early attempt at one rejected real artwork.
 
 ### figures/specs.json
 

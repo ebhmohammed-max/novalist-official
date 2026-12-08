@@ -76,6 +76,9 @@ class BuildResult:
     images: int
     figures: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # Non-fatal notes about the manuscript itself, carried from the parser so
+    # they can reach the package report the author actually reads.
+    document_notes: list[str] = field(default_factory=list)
 
 
 def _image_key(reference: str) -> str:
@@ -260,12 +263,20 @@ def build(
     for chapter in document.chapters:
         if not chapter.blocks:
             warnings.append(f"chapter '{chapter.title}' has no body content")
-
     entries = matter.toc_entries(document)
     # anchor -> file, so the in-book TOC links to the chapter that owns it
     file_by_anchor: dict[str, str] = {}
     for order, chapter in enumerate(document.front + document.body + document.back):
-        file_by_anchor[matter._slug(chapter.title)] = f"c{order:03d}.xhtml"
+        anchor = matter._slug(chapter.title)
+        if anchor in file_by_anchor:
+            # manuscript.parse already refuses duplicate titles; this is the
+            # backstop for a Document assembled some other way, because a silent
+            # overwrite here costs the reader a chapter.
+            raise ManuscriptError(
+                f"two chapters share the anchor '{anchor}'; one would be missing "
+                "from the table of contents"
+            )
+        file_by_anchor[anchor] = f"c{order:03d}.xhtml"
 
     def toc_item(label: str, anchor: str) -> str:
         if anchor in {"titlepage", "copyright", "toc"}:
@@ -443,6 +454,7 @@ def build(
         images=len(figures) + len(image_files) + (1 if cover_png else 0),
         figures=[asset.id for asset in figures],
         warnings=warnings,
+        document_notes=list(getattr(document, "notes", []) or []),
     )
 
 

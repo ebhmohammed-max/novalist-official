@@ -102,6 +102,10 @@ class Chapter:
 @dataclass
 class Document:
     chapters: list[Chapter]
+    # Things worth telling the author that are not fatal: a chapter with no
+    # prose, say. Kept on the document so the builder can pass them into the
+    # package report instead of a print nobody reads.
+    notes: list[str] = field(default_factory=list)
 
     @property
     def front(self) -> list[Chapter]:
@@ -263,7 +267,31 @@ def parse(text: str) -> Document:
 
     if not chapters:
         raise ManuscriptError("no chapters found; expected at least one '# Heading'")
-    return Document(chapters=chapters)
+
+    # Two chapters with the same title share an anchor, so the in-book table of
+    # contents builds two entries that both open the first one — the second
+    # chapter is unreachable from the nav and the reader has no way to know.
+    seen_titles: dict[str, int] = {}
+    for position, chapter in enumerate(chapters, start=1):
+        if not chapter.title:
+            continue
+        key = chapter.title.strip().casefold()
+        if key in seen_titles:
+            raise ManuscriptError(
+                f"chapters {seen_titles[key]} and {position} are both titled "
+                f"{chapter.title!r}; give them different titles so the table of "
+                "contents can tell them apart."
+            )
+        seen_titles[key] = position
+
+    notes: list[str] = []
+    for chapter in chapters:
+        if not chapter.blocks:
+            notes.append(
+                f"chapter '{chapter.title}' is a heading with nothing under it; "
+                "the reader turns the page to a blank chapter"
+            )
+    return Document(chapters=chapters, notes=notes)
 
 
 def _parse_table(lines: list[str], line_no: int) -> Table:

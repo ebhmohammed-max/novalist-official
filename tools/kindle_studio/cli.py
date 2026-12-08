@@ -218,6 +218,7 @@ def _image_names(project: Path) -> set[str]:
     return set(_images(project))
 
 
+
 def _images(project: Path) -> dict[str, bytes]:
     folder = project / "images"
     if not folder.exists():
@@ -624,6 +625,16 @@ def cmd_build(args) -> int:
     project = _project(args.project)
     book = _load_json(project / "book.json")
     document = _document(project)
+    # Refuse before writing anything: a corrupt photo copied into the archive
+    # produces a book that validates cleanly and shows the reader a broken box.
+    damaged = validate.check_images(project)
+    if damaged.errors:
+        print(validate.format_report(damaged, "Image files"))
+        print(
+            "FAIL: the book was not built. Replace or re-export the files above, "
+            "then build again."
+        )
+        return 1
     figure_assets = _render_figures(project, write=True)
     covers, cover_png = _render_cover(project, write=True)
     assets = _images(project)
@@ -634,6 +645,8 @@ def cmd_build(args) -> int:
     print(validate.format_report(report, f"Package validation: {out.name}"))
     for warning in result.warnings:
         print(f"  [build] {warning}")
+    for note in result.document_notes:
+        print(f"  [build] {note}")
     (project / "build" / "validation.txt").write_text(
         validate.format_report(report, "Package validation"), encoding="utf-8"
     )
@@ -663,6 +676,10 @@ def cmd_check(args) -> int:
     report = validate.check_source(
         book, document, figure_specs, cover_png, _image_names(project)
     )
+    # The image bytes themselves. Structure can be perfect around a file that
+    # no e-reader can draw.
+    damaged = validate.check_images(project)
+    report.findings.extend(damaged.findings)
     print(validate.format_report(report, "Manuscript checks"))
     return 0 if report.ok else 1
 
@@ -763,6 +780,17 @@ def cmd_preflight(args) -> int:
         "Manuscript structure",
         source_report.ok,
         "manuscript, figures and cover validate" if source_report.ok else _first(source_report),
+    )
+
+    # 2b. The picture files themselves. A corrupt photo leaves every structural
+    # check green and lands in the book as a broken box.
+    damaged = validate.check_images(project)
+    result.add(
+        "Image files",
+        damaged.ok,
+        f"{len(_image_names(project))} picture file(s) are readable"
+        if damaged.ok
+        else _first(damaged),
     )
 
     built = project / "build" / "book.epub"
@@ -896,10 +924,19 @@ def cmd_preflight(args) -> int:
 
 
 def _first(report) -> str:
-    for item in getattr(report, "items", []):
-        if not getattr(item, "ok", True):
-            return f"{item.code}: {item.message}"
-    return "unknown problem"
+    """The first real problem in a validate.Report, for a one-line pre-flight row.
+
+    This read `report.items` with an `item.ok` flag, which a Report has never
+    had, so every failing step in pre-flight said "unknown problem" instead of
+    naming the file or the chapter the author has to fix.
+    """
+    errors = getattr(report, "errors", [])
+    if errors:
+        return f"{errors[0].code}: {errors[0].message}"
+    warnings = getattr(report, "warnings", [])
+    if warnings:
+        return f"{warnings[0].code}: {warnings[0].message}"
+    return "no problem found"
 
 
 def cmd_prose(args) -> int:
