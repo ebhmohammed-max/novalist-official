@@ -259,3 +259,304 @@ def render_variants(variants: list[Description]) -> str:
         lines.append("")
     lines.append("Paste the chosen variant's HTML into KDP's description field, which accepts <p>, <b>, <ul>, <li> and <h4>.")
     return "\n".join(lines) + "\n"
+
+
+# ── the metadata workbook ────────────────────────────────────────────────────
+#
+# `listing.json` holds the author's claims. This section turns them into the two
+# things KDP actually asks for, and refuses to finish the job for them:
+#
+#   - the seven keyword slots and the description, checked against the rules;
+#   - a copy-paste sheet of KDP's metadata fields, filled only where the project
+#     already holds the answer.
+#
+# Nothing here writes a word of the description. Where a field is unknown it is
+# written as [[NEEDED: ...]] so the author sees it and KDP cannot.
+
+SLOTS = (
+    ("hook", "The problem, in the reader's words"),
+    ("promise", "What changes for the reader, stated plainly"),
+    ("inside", "What is inside, as a list"),
+    ("for_who", "Who this book is for"),
+    ("not_for", "Who it is not for"),
+    ("credibility", "Why you are the one telling it"),
+    ("action", "The first action the reader can take"),
+)
+
+KEYWORD_SLOTS = 7
+
+
+class ListingReport:
+    """How complete the listing is, and what still has no answer.
+
+    A slot counts as answered when it holds text the author wrote. A slot that
+    holds a question is not answered: the init scaffold leaves the slots blank,
+    and a blank field is the honest state of a listing nobody has written yet.
+    """
+
+    def __init__(self, spec: dict, title: str = "", subtitle: str = "") -> None:
+        self.spec = spec or {}
+        self.title = title
+        self.subtitle = subtitle
+        description = self.spec.get("description")
+        self.slots = description if isinstance(description, dict) else {}
+        raw_keywords = self.spec.get("keywords") or []
+        self.keywords = [str(k).strip() for k in raw_keywords if str(k).strip()]
+
+    # ── description ──
+
+    def filled_slots(self) -> list[str]:
+        out = []
+        for name, _label in SLOTS:
+            value = self.slots.get(name)
+            if isinstance(value, list):
+                if any(str(item).strip() for item in value):
+                    out.append(name)
+            elif isinstance(value, str) and value.strip():
+                out.append(name)
+        return out
+
+    def missing_slots(self) -> list[str]:
+        return [name for name, _label in SLOTS if name not in self.filled_slots()]
+
+    def descriptions(self) -> tuple[list[Description], str]:
+        """The three variants, or the reason they cannot be built yet."""
+        missing = self.missing_slots()
+        if missing:
+            return [], (
+                f"{len(missing)} description slot(s) still empty: "
+                + ", ".join(missing)
+                + ". The toolkit assembles your claims into three variants; it "
+                "cannot supply the claims."
+            )
+        try:
+            return build_descriptions(self.slots), ""
+        except ListingError as error:
+            return [], str(error)
+
+    # ── keywords ──
+
+    def keyword_errors(self) -> list[str]:
+        errors, _advice = keyword_report(self.title, self.subtitle, self.keywords)
+        return errors
+
+    def keyword_advice(self) -> list[str]:
+        _errors, advice = keyword_report(self.title, self.subtitle, self.keywords)
+        return advice
+
+    # ── the whole listing ──
+
+    def blockers(self) -> list[str]:
+        """Reasons this listing cannot be pasted into KDP yet. Empty means ready."""
+        blockers: list[str] = []
+        missing = self.missing_slots()
+        if missing:
+            blockers.append(
+                f"{len(missing)} of {len(SLOTS)} description slots are empty: "
+                + ", ".join(missing)
+            )
+        variants, problem = self.descriptions()
+        if problem and not missing:
+            blockers.append(problem)
+        # The three variants are arrangements of the same slots, so one bad
+        # claim appears in all of them. Report the claim once, not three times.
+        for item in dict.fromkeys(item for variant in variants for item in variant.problems):
+            blockers.append(f"description: {item}")
+        if len(self.keywords) < KEYWORD_SLOTS:
+            blockers.append(
+                f"{len(self.keywords)} of {KEYWORD_SLOTS} keyword slots are filled; "
+                "an empty slot is reach you are giving away"
+            )
+        for error in self.keyword_errors():
+            blockers.append(f"keyword: {error}")
+        return blockers
+
+    def warnings(self) -> list[str]:
+        return list(self.keyword_advice())
+
+    @property
+    def ready(self) -> bool:
+        return not self.blockers()
+
+    def summary(self) -> str:
+        return (
+            f"{len(self.filled_slots())}/{len(SLOTS)} description slots, "
+            f"{len(self.keywords)}/{KEYWORD_SLOTS} keywords"
+        )
+
+
+def _cell(value: str) -> str:
+    """One table cell, safe against pipes and newlines."""
+    text = " ".join(str(value).split())
+    return text.replace("|", "\\|") or "—"
+
+
+def metadata_sheet(
+    report: ListingReport,
+    meta,
+    *,
+    price: float | None = None,
+    file_mb: float | None = None,
+    category: str = "",
+) -> str:
+    """A copy-paste sheet of KDP's metadata fields.
+
+    Every value here comes from `book.json`, `listing.json` or the built EPUB.
+    A field the project cannot fill is marked `[[NEEDED: ...]]`, which is
+    visible in the browser, obvious in a diff, and impossible to paste into KDP
+    by accident without noticing.
+    """
+    needs = "[[NEEDED: {}]]"
+    rows: list[tuple[str, str, str]] = []
+
+    rows.append(
+        (
+            "Title",
+            meta.title or needs.format("the book's title"),
+            "book.json",
+        )
+    )
+    rows.append(
+        (
+            "Subtitle",
+            meta.subtitle or needs.format("a subtitle, or leave this field empty in KDP"),
+            "book.json",
+        )
+    )
+    rows.append(("Author", meta.author or needs.format("your name or pen name"), "book.json"))
+    if meta.series_name:
+        series = meta.series_name
+        if meta.series_number:
+            series += f", book {meta.series_number}"
+        rows.append(("Series", series, "book.json"))
+    else:
+        rows.append(("Series", "leave empty unless this is part of one", "—"))
+    rows.append(
+        (
+            "Language",
+            meta.language or "en",
+            "book.json",
+        )
+    )
+    rows.append(
+        (
+            "Categories",
+            category or needs.format("one or two KDP categories, chosen from KDP's own list"),
+            "your choice — KDP offers three",
+        )
+    )
+    rows.append(
+        (
+            "Keywords",
+            ", ".join(report.keywords) if report.keywords else needs.format("seven keyword phrases"),
+            "listing.json",
+        )
+    )
+    if price is None:
+        rows.append(("Price", needs.format("a list price"), "listing.json / KDP"))
+    else:
+        rows.append(("Price", f"${price:.2f}", "listing.json"))
+    if file_mb is not None:
+        rows.append(("Delivery size", f"{file_mb:.2f} MB", "build/book.epub"))
+    rows.append(
+        (
+            "Description",
+            "paste one variant from the section below",
+            "description slots",
+        )
+    )
+
+    lines = [
+        "# KDP metadata sheet",
+        "",
+        "Paste each value into the matching field in KDP's paperback or eBook",
+        "setup. Anything marked `[[NEEDED: ...]]` is a question the toolkit will",
+        "not answer for you: it is the one part of the listing that is a claim",
+        "about your book, and a claim has to be yours.",
+        "",
+        "| Field | Value | Source |",
+        "| --- | --- | --- |",
+    ]
+    for field_name, value, source in rows:
+        lines.append(f"| {field_name} | {_cell(value)} | {_cell(source)} |")
+    lines += ["", f"_{report.summary()}_", ""]
+    return "\n".join(lines)
+
+
+def sheet_markdown(
+    report: ListingReport,
+    meta,
+    *,
+    price: float | None = None,
+    file_mb: float | None = None,
+    category: str = "",
+) -> str:
+    """The whole deliverable: sheet, variants, keywords, royalties, blockers."""
+    lines = [metadata_sheet(report, meta, price=price, file_mb=file_mb, category=category)]
+    lines += ["---", "", "## Readiness", ""]
+    blockers = report.blockers()
+    warnings = report.warnings()
+    if blockers:
+        lines.append("**Not ready to paste.** The listing is missing or breaks the rules:")
+        lines.append("")
+        lines.extend(f"- {item}" for item in blockers)
+    else:
+        lines.append(
+            "**Ready to paste.** Every slot is filled, seven keywords are set, and no "
+            "claim in the description is one KDP or a trading-standards body would "
+            "challenge. Whether the listing *sells* the book is not something this "
+            "check can tell you."
+        )
+    if warnings:
+        lines += ["", "Advisory:", ""]
+        lines.extend(f"- {item}" for item in warnings)
+
+    variants, problem = report.descriptions()
+    lines += ["", "---", "", "## Description variants", ""]
+    if problem:
+        lines += [f"_{problem}_", ""]
+        lines += ["", "### What each slot needs", ""]
+        for name, label in SLOTS:
+            value = report.slots.get(name)
+            done = bool(value) if not isinstance(value, list) else bool(value)
+            mark = "filled" if done else "**empty**"
+            lines.append(f"- `{name}` — {label} ({mark})")
+    else:
+        lines += [
+            "Three arrangements of your own claims. They differ in order and emphasis,",
+            "never in substance, so none promises more than the others. Paste the",
+            "chosen variant's HTML into KDP's description field.",
+            "",
+        ]
+        for variant in variants:
+            lines.append(f"### {variant.label} — {variant.words} words, {len(variant.html)} characters")
+            if variant.problems:
+                lines.append("")
+                lines.extend(f"- {item}" for item in variant.problems)
+            lines += ["", "```html", variant.html, "```", ""]
+
+    lines += ["", "---", "", "## Keywords", ""]
+    if report.keywords:
+        for index, keyword in enumerate(report.keywords, start=1):
+            lines.append(f"{index}. {keyword}")
+    else:
+        lines.append("_No keywords set._")
+    empty = KEYWORD_SLOTS - len(report.keywords)
+    if empty > 0:
+        lines += [
+            "",
+            f"{empty} slot(s) empty. Each is a phrase a buyer might type; leaving",
+            "one blank is reach given away, not caution.",
+        ]
+
+    if price is not None:
+        lines += ["", "---", "", "## Royalties", "", "```"]
+        lines.append(price_scenarios(price, file_mb if file_mb is not None else 1.0))
+        lines.append("```")
+        lines += [
+            "",
+            "These are arithmetic on the rates published on the date above, not a",
+            "forecast. They say nothing about how many copies sell.",
+            "",
+        ]
+    return "\n".join(lines)

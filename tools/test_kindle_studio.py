@@ -1926,6 +1926,197 @@ class ListingTests(unittest.TestCase):
 # ── end-to-end ──────────────────────────────────────────────────────────────
 
 
+class ListingReportTests(unittest.TestCase):
+    """The listing gate: what it refuses, and what it refuses to invent."""
+
+    COMPLETE = {
+        "keywords": [f"keyword phrase {n}" for n in range(1, 8)],
+        "description": {
+            "hook": "Dinner goes wrong before the pan is hot.",
+            "promise": "Four decisions turn a rushed dinner into a calm one.",
+            "inside": ["The one-pan rule", "A timer that replaces tasting"],
+            "for_who": "Anyone who cooks after work.",
+            "not_for": "Readers wanting restaurant technique.",
+            "credibility": "Eleven nights of logged timings in my own kitchen.",
+            "action": "Cook tonight in one pan and write one line.",
+        },
+    }
+
+    def test_a_complete_listing_is_ready(self):
+        report = listing.ListingReport(self.COMPLETE)
+        self.assertEqual([], report.blockers())
+        self.assertTrue(report.ready)
+
+    def test_empty_slots_are_named_not_scored(self):
+        report = listing.ListingReport({"description": {}, "keywords": []})
+        self.assertIn("hook", report.missing_slots())
+        self.assertEqual(7, len(report.missing_slots()))
+        joined = " ".join(report.blockers())
+        self.assertIn("hook", joined)
+        self.assertIn("0 of 7 keyword slots", joined)
+
+    def test_a_single_missing_slot_blocks(self):
+        spec = json.loads(json.dumps(self.COMPLETE))
+        spec["description"]["credibility"] = "   "
+        report = listing.ListingReport(spec)
+        self.assertEqual(["credibility"], report.missing_slots())
+        self.assertFalse(report.ready)
+
+    def test_one_bad_claim_is_reported_once_not_once_per_variant(self):
+        spec = json.loads(json.dumps(self.COMPLETE))
+        spec["description"]["promise"] = "A guaranteed bestseller."
+        report = listing.ListingReport(spec)
+        bestsellers = [b for b in report.blockers() if "bestseller" in b]
+        self.assertEqual(1, len(bestsellers), report.blockers())
+
+    def test_an_incentivised_review_offer_is_caught(self):
+        spec = json.loads(json.dumps(self.COMPLETE))
+        spec["description"]["action"] = "Get free review copies when you finish."
+        report = listing.ListingReport(spec)
+        self.assertTrue(any("free" in b and "review" in b for b in report.blockers()))
+
+    def test_a_kindle_keyword_is_an_error(self):
+        spec = json.loads(json.dumps(self.COMPLETE))
+        spec["keywords"][0] = "kindle cooking"
+        report = listing.ListingReport(spec, "Quiet Kitchen", "")
+        self.assertFalse(report.ready)
+        self.assertTrue(any("kindle" in b for b in report.blockers()))
+
+    def test_six_keywords_is_a_blocker_and_the_reason_says_why(self):
+        spec = json.loads(json.dumps(self.COMPLETE))
+        spec["keywords"] = spec["keywords"][:6]
+        report = listing.ListingReport(spec)
+        joined = " ".join(report.blockers())
+        self.assertIn("6 of 7", joined)
+        self.assertIn("giving away", joined)
+
+    def test_a_subtitle_or_title_word_in_a_keyword_is_advice_only(self):
+        spec = json.loads(json.dumps(self.COMPLETE))
+        spec["keywords"][0] = "quiet kitchen"
+        report = listing.ListingReport(spec, "Quiet Kitchen", "")
+        self.assertTrue(report.warnings())
+        self.assertFalse(any("quiet kitchen" in b for b in report.blockers()))
+
+    def test_over_long_description_is_caught_before_kdp_truncates_it(self):
+        spec = json.loads(json.dumps(self.COMPLETE))
+        spec["description"]["hook"] = ("word " * 900).strip()
+        report = listing.ListingReport(spec)
+        self.assertTrue(any("over KDP's 4000" in b for b in report.blockers()))
+
+    def test_the_report_never_writes_a_slot(self):
+        """A blank slot must stay blank through every call."""
+        spec = {"description": {"hook": "", "inside": []}, "keywords": []}
+        report = listing.ListingReport(spec)
+        report.blockers()
+        report.descriptions()
+        listing.sheet_markdown(report, matter.BookMeta(title="T", author="A"))
+        self.assertEqual({"hook": "", "inside": []}, spec["description"])
+
+
+class MetadataSheetTests(unittest.TestCase):
+    def meta(self):
+        return matter.BookMeta(
+            title="Quiet Kitchen",
+            subtitle="",
+            author="Ada Fenwick",
+            book_code="KAS-3",
+            language="en",
+        )
+
+    def test_an_unknown_field_is_marked_needed_not_invented(self):
+        report = listing.ListingReport({"description": {}, "keywords": []})
+        sheet = listing.sheet_markdown(report, self.meta())
+        self.assertIn("[[NEEDED:", sheet)
+        # A subtitle nobody wrote must not appear as if it existed.
+        self.assertIn("[[NEEDED: a subtitle", sheet)
+
+    def test_the_sheet_carries_the_values_the_project_holds(self):
+        report = listing.ListingReport(ListingReportTests.COMPLETE)
+        sheet = listing.sheet_markdown(report, self.meta(), price=6.99, file_mb=0.4)
+        self.assertIn("Quiet Kitchen", sheet)
+        self.assertIn("Ada Fenwick", sheet)
+        self.assertIn("$6.99", sheet)
+        self.assertIn("0.40 MB", sheet)
+
+    def test_the_sheet_says_what_it_cannot_tell_you(self):
+        report = listing.ListingReport(ListingReportTests.COMPLETE)
+        sheet = listing.sheet_markdown(report, self.meta())
+        self.assertIn("not something this check can tell you", sheet)
+
+    def test_a_pipe_in_a_value_cannot_break_the_table(self):
+        report = listing.ListingReport(ListingReportTests.COMPLETE)
+        meta = matter.BookMeta(title="A | B", author="A")
+        sheet = listing.sheet_markdown(report, meta)
+        for line in sheet.splitlines():
+            if line.startswith("| Title |"):
+                self.assertIn("A \\| B", line)
+
+    def test_no_price_means_no_royalty_block(self):
+        report = listing.ListingReport(ListingReportTests.COMPLETE)
+        sheet = listing.sheet_markdown(report, self.meta())
+        self.assertNotIn("## Royalties", sheet)
+
+
+class ListingCommandTests(unittest.TestCase):
+    def project(self, root: Path, listing_spec: dict | None = None) -> Path:
+        from tools.kindle_studio import cli
+
+        project = root / "book"
+        cli.main(["init", "--project", str(project), "--code", "T-1", "--title", "Quiet", "--author", "A"])
+        if listing_spec is not None:
+            (project / "listing.json").write_text(json.dumps(listing_spec))
+        return project
+
+    def test_template_writes_seven_slots_and_refuses_to_clobber(self):
+        from tools.kindle_studio import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self.project(Path(tmp))
+            self.assertEqual(cli.main(["listing", "--project", str(project), "--template"]), 0)
+            spec = json.loads((project / "listing.json").read_text())
+            self.assertEqual(7, len(spec["keywords"]))
+            self.assertEqual(7, len(spec["description"]))
+            # Rewriting a blank scaffold is friction, not protection. Once the
+            # author has written something, resetting it must be deliberate.
+            spec["description"]["hook"] = "My own opening claim."
+            (project / "listing.json").write_text(json.dumps(spec))
+            with self.assertRaises(SystemExit):
+                cli.main(["listing", "--project", str(project), "--template"])
+
+    def test_an_unfilled_listing_exits_one_and_writes_the_sheet_with_write(self):
+        from tools.kindle_studio import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self.project(Path(tmp))
+            self.assertEqual(cli.main(["listing", "--project", str(project), "--write"]), 1)
+            self.assertTrue((project / "build" / "listing.md").exists())
+
+    def test_a_complete_listing_exits_zero(self):
+        from tools.kindle_studio import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self.project(Path(tmp), ListingReportTests.COMPLETE)
+            self.assertEqual(cli.main(["listing", "--project", str(project)]), 0)
+
+    def test_handoff_marks_the_listing_draft_until_it_passes(self):
+        from tools.kindle_studio import handoff
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self.project(Path(tmp))
+            handoff.write(handoff.build(project))
+            text = (project / "handoff" / "07_KDP_Listing_Kit.md").read_text()
+            self.assertIn("of 7 description slots", text)
+
+    def test_handoff_marks_a_complete_listing_ready(self):
+        from tools.kindle_studio import handoff
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self.project(Path(tmp), ListingReportTests.COMPLETE)
+            handoff.write(handoff.build(project))
+            text = (project / "handoff" / "07_KDP_Listing_Kit.md").read_text()
+            self.assertNotIn("not ready:", text)
+
+
 class DocxImportTests(unittest.TestCase):
     """A Word document must arrive as manuscript.md without its structure lost.
 

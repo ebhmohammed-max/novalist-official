@@ -46,6 +46,10 @@ Commands, run from the repo root:
         Assemble the twelve numbered deliverables into handoff/, saying plainly
         which are finished, which are drafts and which do not exist yet.
 
+    python tools/kindle_studio/cli.py listing --template
+        Start the KDP metadata; then run without --template to check it and
+        write build/listing.md, the sheet you paste into KDP.
+
     python tools/kindle_studio/cli.py import --file draft.docx
         Convert a Word document into manuscript.md, carrying headings, lists,
         tables and images across, and reporting everything it could not carry.
@@ -817,26 +821,31 @@ def cmd_preflight(args) -> int:
         verdict if verdict == "PUBLISH READY" else f"{verdict}: {blockers[0]}",
     )
 
-    # 5. Metadata rules that can be read from the listing file.
+    # 5. Metadata. One evaluator, so the pre-flight and `listing` cannot
+    # disagree about the same file.
     listing_path = project / "listing.json"
     if listing_path.exists():
-        listing_data = _load_json(listing_path)
-        slots = listing_data.get("description") or {}
-        keywords = [k for k in (listing_data.get("keywords") or []) if k]
         meta = _meta(book)
-        errors, advice = listing.keyword_report(meta.title, meta.subtitle, keywords)
+        report = listing.ListingReport(_load_json(listing_path), meta.title, meta.subtitle)
+        blockers = report.blockers()
         result.add(
             "Listing metadata",
-            not errors,
-            "seven slots, no banned terms" if not errors else errors[0],
+            not blockers,
+            report.summary() if not blockers else f"{report.summary()}; {blockers[0]}",
         )
+        # The description can be incomplete without being dishonest. Only a
+        # claim that breaks a rule blocks; an empty slot is advisory, because an
+        # author may legitimately publish with fewer than seven keywords.
+        claim_blockers = [b for b in blockers if b.startswith("description:")]
         result.add(
             "Description claims",
-            not _claim_problems(slots),
-            "no banned claims in the description" if not _claim_problems(slots) else _claim_problems(slots)[0],
+            not claim_blockers,
+            "no banned claims in the description"
+            if not claim_blockers
+            else claim_blockers[0],
         )
     else:
-        result.add("Listing metadata", False, "no listing.json; metadata has not been filled")
+        result.add("Listing metadata", False, "no listing.json; run 'cli.py listing --template'")
         result.add("Description claims", False, "no description to audit", blocking=False)
 
     # 6. Disclosure, from the log rather than from memory.
@@ -870,14 +879,6 @@ def _first(report) -> str:
         if not getattr(item, "ok", True):
             return f"{item.code}: {item.message}"
     return "unknown problem"
-
-
-def _claim_problems(slots: dict) -> list[str]:
-    text = " ".join(
-        " ".join(value) if isinstance(value, list) else str(value or "")
-        for value in slots.values()
-    )
-    return listing.audit_text(text)
 
 
 def cmd_prose(args) -> int:
@@ -1269,6 +1270,105 @@ def cmd_import(args) -> int:
     return 0
 
 
+def cmd_listing(args) -> int:
+    """Check and export the KDP listing metadata: keywords, description, sheet."""
+    project = _project(args.project)
+    book = _load_json(project / "book.json")
+    meta = _meta(book)
+    path = project / "listing.json"
+
+    if args.template:
+        if path.exists() and not args.force:
+            # Rewriting a blank scaffold is harmless; rewriting a listing
+            # somebody has actually written is not.
+            existing = listing.ListingReport(_load_json(path), meta.title, meta.subtitle)
+            if existing.filled_slots() or existing.keywords:
+                raise SystemExit(
+                    f"{path} already holds a listing ({existing.summary()}); "
+                    "pass --force to reset it"
+                )
+        slots = {name: ([] if name == "inside" else "") for name, _ in listing.SLOTS}
+        path.write_text(
+            json.dumps(
+                {
+                    "keywords": [""] * listing.KEYWORD_SLOTS,
+                    "description": slots,
+                    "price": 0.0,
+                    "category": "",
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        print(f"Wrote {path} with {len(listing.SLOTS)} description slots and seven keyword slots.")
+        for name, label in listing.SLOTS:
+            print(f"  {name:<12} {label}")
+        print("\nThe toolkit assembles these into three descriptions. It cannot write them.")
+        return 0
+
+    if not path.exists():
+        raise SystemExit(
+            f"no {path}; run 'cli.py listing --template' to start one, "
+            "or 'cli.py init' to scaffold a project"
+        )
+    spec = _load_json(path)
+    report = listing.ListingReport(spec, meta.title, meta.subtitle)
+
+    price = spec.get("price")
+    price = float(price) if isinstance(price, (int, float)) and price > 0 else None
+    built = project / "build" / "book.epub"
+    file_mb = built.stat().st_size / 1048576 if built.exists() else None
+    category = str(spec.get("category") or "").strip()
+
+    print(f"Listing: {report.summary()}")
+    missing = report.missing_slots()
+    if missing:
+        print("  empty description slots:")
+        for name in missing:
+            label = dict(listing.SLOTS)[name]
+            print(f"    {name:<12} {label}")
+    variants, problem = report.descriptions()
+    if problem and not missing:
+        print(f"  description cannot be assembled: {problem}")
+    for variant in variants:
+        print(
+            f"  {variant.label:<16} {variant.words:>4} words  "
+            f"{len(variant.html):>5} chars"
+            + ("" if not variant.problems else f"  {len(variant.problems)} problem(s)")
+        )
+        for item in variant.problems:
+            print(f"    - {item}")
+    for error in report.keyword_errors():
+        print(f"  keyword error: {error}")
+    for advice in report.keyword_advice():
+        print(f"  keyword advice: {advice}")
+    if price:
+        print()
+        print(listing.price_scenarios(price, file_mb if file_mb is not None else 1.0))
+
+    blockers = report.blockers()
+    if blockers:
+        print(f"\nListing: NOT READY ({len(blockers)} item(s))")
+        for item in blockers:
+            print(f"  - {item}")
+    else:
+        print("\nListing: READY. Every slot is filled and no claim breaks the rules.")
+        print("  Whether it persuades a buyer is not something this check can tell you.")
+
+    if args.write:
+        out = project / "build" / "listing.md"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(
+            listing.sheet_markdown(
+                report, meta, price=price, file_mb=file_mb, category=category
+            ),
+            encoding="utf-8",
+        )
+        print(f"\nWrote {out}")
+    return 0 if report.ready else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="kindle-studio", description=__doc__)
     # --project is accepted before or after the command. SUPPRESS keeps the
@@ -1311,6 +1411,25 @@ def main(argv: list[str] | None = None) -> int:
         "handoff",
         parents=[common],
         help="assemble the numbered deliverable set into handoff/",
+    )
+
+    listing_parser = sub.add_parser(
+        "listing",
+        parents=[common],
+        help="check the KDP keywords and description and export a metadata sheet",
+    )
+    listing_parser.add_argument(
+        "--template", action="store_true", help="write a blank listing.json to fill in"
+    )
+    listing_parser.add_argument(
+        "--force", action="store_true", help="overwrite an existing listing.json with --template"
+    )
+    listing_parser.add_argument(
+        "--write",
+        "--open",
+        dest="write",
+        action="store_true",
+        help="write build/listing.md, the copy-paste metadata sheet",
     )
 
     importer = sub.add_parser(
@@ -1400,6 +1519,7 @@ def main(argv: list[str] | None = None) -> int:
         "preflight": cmd_preflight,
         "provenance": cmd_provenance,
         "import": cmd_import,
+        "listing": cmd_listing,
     }
     return handlers[args.command](args)
 

@@ -602,6 +602,61 @@ and **names the claim**; a ticked box with no `facts.csv` scores 6, and says why
 
 ---
 
+## The listing: keywords, description and the paste sheet
+
+`listing.py` has always held the description assembler, the keyword audit and the
+royalty maths, but nothing surfaced them: `listing.json` could only be written by
+hand, so deliverable 07 could never become ready. `listing` is the command.
+
+```
+python3 tools/kindle_studio/cli.py listing --template   # seven slots, seven keywords
+python3 tools/kindle_studio/cli.py listing              # check it
+python3 tools/kindle_studio/cli.py listing --write      # build/listing.md
+```
+
+`--write` produces the sheet you actually work from: a table of KDP's metadata
+fields — title, subtitle, author, series, language, categories, keywords, price,
+delivery size — each showing where its value came from, followed by three
+description variants, the keyword audit and royalty arithmetic on the built EPUB's
+real size.
+
+**It never writes a claim.** A field the project cannot fill is written as
+`[[NEEDED: ...]]`, visible in the file and impossible to paste by accident. The
+seven description slots — hook, promise, inside, for who, not for you,
+credibility, first action — must hold your words. The toolkit arranges them three
+ways; it cannot supply them.
+
+### What blocks, and what only advises
+
+| Problem | Effect |
+| --- | --- |
+| A description slot is empty | **blocks**, and the slot is named |
+| A banned claim (`bestseller`, `guaranteed`, `cure`, a timed guarantee, free in exchange for reviews) | **blocks**, reported once, not once per variant |
+| Fewer than seven keywords | **blocks**, because an empty slot is reach given away |
+| A keyword using `kindle`, `amazon`, `bestseller`, `free` or `new` | **blocks**: KDP forbids these in metadata |
+| A keyword repeating only title words | advises |
+| A keyword over 50 characters | advises |
+
+The three variants differ in order and emphasis, never in substance, so passing
+one means passing all — which is why a bad claim is reported once rather than
+three times.
+
+### One evaluator
+
+`listing`, `preflight` and `handoff` all read the same `ListingReport`. The
+pre-flight's "Listing metadata" and "Description claims" rows are that object's
+blockers, so the three commands cannot disagree about the same file.
+
+Two distinctions are deliberate. An **empty slot** blocks the listing but is
+advisory in the pre-flight — an author may publish with six keywords, and the
+pre-flight should not pretend otherwise. A **dishonest claim** blocks in both.
+
+### What this cannot tell you
+
+Whether the listing *sells* the book. It checks that the metadata is complete and
+defensible, not that it persuades. Royalty figures are arithmetic on the rates
+published on the date in `listing.py`, not a forecast of sales.
+
 ## The deliverable set
 
 A project accumulates files in the order the tools wrote them, which is not the

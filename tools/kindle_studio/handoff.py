@@ -262,12 +262,13 @@ def _d_listing(project: Path) -> tuple[str, str]:
     slots = data.get("description") or {}
     keywords = [k for k in (data.get("keywords") or []) if k]
     lines = ["# KDP listing kit", ""]
-    filled = sum(
-        1
-        for value in slots.values()
-        if (isinstance(value, str) and value.strip()) or (isinstance(value, list) and value)
-    )
-    lines += [f"{filled} of {len(slots)} description slots filled, {len(keywords)} of 7 keywords.", ""]
+    report = listing.ListingReport(data)
+    lines += [f"{report.summary()}.", ""]
+    for item in report.blockers():
+        lines.append(f"- not ready: {item}")
+    if report.blockers():
+        lines.append("")
+    filled = len(report.filled_slots())
     if filled:
         try:
             variants = listing.build_descriptions(slots)
@@ -285,7 +286,7 @@ def _d_listing(project: Path) -> tuple[str, str]:
         lines += ["## Keywords", ""]
         lines += [f"{i}. {keyword}" for i, keyword in enumerate(keywords, start=1)]
         lines += [""]
-    return "\n".join(lines), "ready" if filled and len(keywords) == 7 else "draft"
+    return "\n".join(lines), "ready" if report.ready else "draft"
 
 
 def _d_cover(project: Path) -> tuple[str, str]:
