@@ -23,6 +23,7 @@ if str(ROOT) not in sys.path:
 
 from tools.kindle_studio import (  # noqa: E402
     blueprint,
+    docsource,
     cover,
     epub,
     facts,
@@ -1923,6 +1924,374 @@ class ListingTests(unittest.TestCase):
 
 
 # ── end-to-end ──────────────────────────────────────────────────────────────
+
+
+class DocxImportTests(unittest.TestCase):
+    """A Word document must arrive as manuscript.md without its structure lost.
+
+    The fixtures are built here rather than committed as binaries: a .docx is a
+    zip of XML, so the test states exactly which Word feature it exercises.
+    """
+
+    W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+    def docx(self, directory: Path, paragraphs, styles=None, numbering=None, rels=None, media=None):
+        import zipfile as _zipfile
+
+        w = self.W
+        body = "".join(paragraphs)
+        document = (
+            '<?xml version="1.0"?>'
+            f'<w:document xmlns:w="{w}" xmlns:r="{self.R}"'
+            ' xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"'
+            ' xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+            f"<w:body>{body}</w:body></w:document>"
+        )
+        path = directory / "draft.docx"
+        with _zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("word/document.xml", document)
+            if styles is not None:
+                archive.writestr(
+                    "word/styles.xml", f'<?xml version="1.0"?><w:styles xmlns:w="{w}">{styles}</w:styles>'
+                )
+            if numbering is not None:
+                archive.writestr(
+                    "word/numbering.xml",
+                    f'<?xml version="1.0"?><w:numbering xmlns:w="{w}">{numbering}</w:numbering>',
+                )
+            if rels is not None:
+                archive.writestr("word/_rels/document.xml.rels", rels)
+            for name, data in (media or {}).items():
+                archive.writestr(f"word/media/{name}", data)
+        return path
+
+    @staticmethod
+    def para(text, style=None, numbering=None, bold=False):
+        w = DocxImportTests.W
+        ppr = f'<w:pStyle w:val="{style}"/>' if style else ""
+        if numbering:
+            ppr += f'<w:numPr><w:ilvl w:val="0"/><w:numId w:val="{numbering}"/></w:numPr>'
+        rpr = "<w:rPr><w:b/></w:rPr>" if bold else ""
+        return f"<w:p><w:pPr>{ppr}</w:pPr><w:r>{rpr}<w:t>{text}</w:t></w:r></w:p>"
+
+    STYLES = (
+        '<w:style w:styleId="Heading1"><w:name w:val="heading 1"/></w:style>'
+        '<w:style w:styleId="Heading2"><w:name w:val="heading 2"/></w:style>'
+        '<w:style w:styleId="Title"><w:name w:val="Title"/></w:style>'
+    )
+
+    def test_headings_become_chapters_and_sections(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.docx(
+                Path(tmp),
+                [
+                    self.para("Chapter One", "Heading1"),
+                    self.para("Body text of one."),
+                    self.para("A section", "Heading2"),
+                    self.para("Detail."),
+                ],
+                styles=self.STYLES,
+            )
+            result = docsource.convert(path)
+            self.assertTrue(result.parsed, result.parse_error)
+            self.assertIn("# Chapter One", result.markdown)
+            self.assertIn("## A section", result.markdown)
+            self.assertEqual(result.chapters, 1)
+
+    def test_a_document_whose_top_level_is_heading_two_still_makes_chapters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.docx(
+                Path(tmp),
+                [
+                    self.para("Alpha", "Heading2"),
+                    self.para("First body."),
+                    self.para("Beta", "Heading2"),
+                    self.para("Second body."),
+                ],
+                styles=self.STYLES,
+            )
+            result = docsource.convert(path)
+            self.assertTrue(result.parsed, result.parse_error)
+            self.assertIn("# Alpha", result.markdown)
+            self.assertIn("# Beta", result.markdown)
+            self.assertEqual(result.chapters, 2)
+            self.assertTrue(any(n.where == "Heading level" for n in result.notes))
+
+    def test_a_title_before_the_first_chapter_becomes_front_matter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.docx(
+                Path(tmp),
+                [
+                    self.para("My Book", "Title"),
+                    self.para("A dedication."),
+                    self.para("Chapter One", "Heading1"),
+                    self.para("Body."),
+                ],
+                styles=self.STYLES,
+            )
+            result = docsource.convert(path)
+            self.assertTrue(result.parsed, result.parse_error)
+            self.assertTrue(result.markdown.startswith("{front}"))
+            self.assertIn("# My Book", result.markdown)
+            self.assertEqual(result.chapters, 1)
+
+    def test_bulleted_and_numbered_lists_are_distinguished(self):
+        numbering = (
+            '<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0">'
+            '<w:numFmt w:val="bullet"/></w:lvl></w:abstractNum>'
+            '<w:abstractNum w:abstractNumId="2"><w:lvl w:ilvl="0">'
+            '<w:numFmt w:val="decimal"/></w:lvl></w:abstractNum>'
+            '<w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>'
+            '<w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num>'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.docx(
+                Path(tmp),
+                [
+                    self.para("One", "Heading1"),
+                    self.para("A bullet", numbering="2"),
+                    self.para("First step", numbering="3"),
+                    self.para("Second step", numbering="3"),
+                ],
+                styles=self.STYLES,
+                numbering=numbering,
+            )
+            result = docsource.convert(path)
+            self.assertIn("- A bullet", result.markdown)
+            self.assertIn("1. First step", result.markdown)
+            self.assertIn("2. Second step", result.markdown)
+
+    def test_a_list_does_not_swallow_the_paragraph_after_it(self):
+        numbering = (
+            '<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0">'
+            '<w:numFmt w:val="bullet"/></w:lvl></w:abstractNum>'
+            '<w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.docx(
+                Path(tmp),
+                [
+                    self.para("One", "Heading1"),
+                    self.para("A bullet", numbering="2"),
+                    self.para("Ordinary paragraph."),
+                ],
+                styles=self.STYLES,
+                numbering=numbering,
+            )
+            result = docsource.convert(path)
+            self.assertIn("- A bullet\n\nOrdinary paragraph.", result.markdown)
+
+    def test_a_table_becomes_a_markdown_table(self):
+        w = self.W
+        table = (
+            f"<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Option</w:t></w:r></w:p></w:tc>"
+            f"<w:tc><w:p><w:r><w:t>Cost</w:t></w:r></w:p></w:tc></w:tr>"
+            f"<w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc>"
+            f"<w:tc><w:p><w:r><w:t>Low</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.docx(Path(tmp), [self.para("One", "Heading1"), table], styles=self.STYLES)
+            result = docsource.convert(path)
+            self.assertTrue(result.parsed, result.parse_error)
+            self.assertIn("| Option | Cost |", result.markdown)
+            self.assertIn("| --- | --- |", result.markdown)
+            self.assertIn("| A | Low |", result.markdown)
+
+    def test_an_image_with_alt_text_is_carried_with_its_bytes(self):
+        w, r = self.W, self.R
+        drawing = (
+            '<w:r><w:drawing><wp:inline><wp:docPr id="1" name="P" descr="A card on a counter"/>'
+            '<a:graphic><a:graphicData><a:blip r:embed="rId5"/></a:graphicData></a:graphic>'
+            "</wp:inline></w:drawing></w:r>"
+        )
+        rels = (
+            '<?xml version="1.0"?><Relationships xmlns='
+            '"http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId5" Type="image" Target="media/card.png"/></Relationships>'
+        )
+        png = Canvas(20, 20, scale=1).to_png()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.docx(
+                Path(tmp),
+                [
+                    self.para("One", "Heading1"),
+                    f"<w:p><w:pPr></w:pPr>{drawing}</w:p>",
+                ],
+                styles=self.STYLES,
+                rels=rels,
+                media={"card.png": png},
+            )
+            result = docsource.convert(path)
+            self.assertIn("![A card on a counter](images/card.png)", result.markdown)
+            self.assertEqual(result.images["card.png"], png)
+
+    def test_an_image_with_no_alt_text_is_an_error_not_a_silent_blank(self):
+        r = self.R
+        drawing = (
+            '<w:r><w:drawing><wp:inline><wp:docPr id="1" name="P"/>'
+            '<a:graphic><a:graphicData><a:blip r:embed="rId5"/></a:graphicData></a:graphic>'
+            "</wp:inline></w:drawing></w:r>"
+        )
+        rels = (
+            '<?xml version="1.0"?><Relationships xmlns='
+            '"http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId5" Type="image" Target="media/card.png"/></Relationships>'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.docx(
+                Path(tmp),
+                [self.para("One", "Heading1"), f"<w:p>{drawing}</w:p>"],
+                styles=self.STYLES,
+                rels=rels,
+                media={"card.png": Canvas(10, 10, scale=1).to_png()},
+            )
+            result = docsource.convert(path)
+            self.assertTrue(any(n.where == "Image" and "alt" in n.message for n in result.errors))
+            self.assertFalse(result.ok)
+
+    def test_bold_text_is_kept_and_the_loss_of_emphasis_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.docx(
+                Path(tmp),
+                [self.para("One", "Heading1"), self.para("A bold claim.", bold=True)],
+                styles=self.STYLES,
+            )
+            result = docsource.convert(path)
+            self.assertIn("A bold claim.", result.markdown)
+            self.assertTrue(any(n.where == "Bold or italic" for n in result.warnings))
+
+    def test_a_document_with_no_headings_is_refused_rather_than_flattened(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.docx(Path(tmp), [self.para("Just a paragraph.")], styles=self.STYLES)
+            result = docsource.convert(path)
+            self.assertFalse(result.parsed)
+            self.assertTrue(any(n.where == "Headings" for n in result.errors))
+
+    def test_the_old_doc_format_is_named_and_explained(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "old.doc"
+            path.write_bytes(b"\xd0\xcf\x11\xe0")
+            with self.assertRaises(docsource.DocxError) as caught:
+                docsource.convert(path)
+            self.assertIn(".docx", str(caught.exception))
+
+    def test_a_pdf_is_refused_with_a_reason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "book.pdf"
+            path.write_bytes(b"%PDF-1.4")
+            with self.assertRaises(docsource.DocxError) as caught:
+                docsource.convert(path)
+            self.assertIn("pages, not paragraphs", str(caught.exception))
+
+    def test_a_zip_that_is_not_a_word_document_is_refused(self):
+        import zipfile as _zipfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "other.docx"
+            with _zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("hello.txt", "hi")
+            with self.assertRaises(docsource.DocxError):
+                docsource.convert(path)
+
+    def test_writing_refuses_to_overwrite_the_authors_manuscript(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = self.docx(root, [self.para("One", "Heading1"), self.para("Body.")], styles=self.STYLES)
+            project = root / "book"
+            project.mkdir()
+            (project / "manuscript.md").write_text("# Mine\nMy own words.\n")
+            with self.assertRaises(docsource.DocxError):
+                docsource.convert_to(path, project)
+            self.assertEqual(
+                (project / "manuscript.md").read_text(), "# Mine\nMy own words.\n"
+            )
+
+    def test_the_written_project_carries_its_images_and_an_import_report(self):
+        r = self.R
+        drawing = (
+            '<w:r><w:drawing><wp:inline><wp:docPr id="1" name="P" descr="A card"/>'
+            '<a:graphic><a:graphicData><a:blip r:embed="rId5"/></a:graphicData></a:graphic>'
+            "</wp:inline></w:drawing></w:r>"
+        )
+        rels = (
+            '<?xml version="1.0"?><Relationships xmlns='
+            '"http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId5" Type="image" Target="media/card.png"/></Relationships>'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = self.docx(
+                root,
+                [self.para("One", "Heading1"), f"<w:p>{drawing}</w:p>"],
+                styles=self.STYLES,
+                rels=rels,
+                media={"card.png": Canvas(30, 20, scale=1).to_png()},
+            )
+            project = root / "book"
+            result = docsource.convert_to(path, project)
+            self.assertTrue(result.ok)
+            self.assertTrue((project / "manuscript.md").exists())
+            self.assertTrue((project / "images" / "card.png").exists())
+            report = (project / "build" / "import-report.md").read_text()
+            self.assertIn("Import report", report)
+            self.assertIn("not a score", report)
+
+
+class ImportCommandTests(unittest.TestCase):
+    """The CLI surface of `import`: exit codes, and that --dry-run writes nothing."""
+
+    def make_docx(self, root: Path) -> Path:
+        import zipfile as _zipfile
+
+        w = DocxImportTests.W
+        styles = DocxImportTests.STYLES
+        document = (
+            '<?xml version="1.0"?>'
+            f'<w:document xmlns:w="{w}"><w:body>'
+            '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>One</w:t></w:r></w:p>'
+            '<w:p><w:r><w:t>Body text of the chapter.</w:t></w:r></w:p>'
+            "</w:body></w:document>"
+        )
+        path = root / "draft.docx"
+        with _zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("word/document.xml", document)
+            archive.writestr(
+                "word/styles.xml", f'<?xml version="1.0"?><w:styles xmlns:w="{w}">{styles}</w:styles>'
+            )
+        return path
+
+    def test_import_writes_the_project(self):
+        from tools.kindle_studio import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = self.make_docx(root)
+            project = root / "book"
+            self.assertEqual(cli.main(["import", "--file", str(path), "--project", str(project)]), 0)
+            self.assertIn("# One", (project / "manuscript.md").read_text())
+
+    def test_dry_run_writes_nothing(self):
+        from tools.kindle_studio import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = self.make_docx(root)
+            project = root / "book"
+            self.assertEqual(
+                cli.main(["import", "--file", str(path), "--project", str(project), "--dry-run"]), 0
+            )
+            self.assertFalse(project.exists())
+
+    def test_a_pdf_exits_two_with_a_usable_message(self):
+        from tools.kindle_studio import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "book.pdf"
+            path.write_bytes(b"%PDF-1.4")
+            with self.assertRaises(SystemExit) as caught:
+                cli.main(["import", "--file", str(path), "--project", str(Path(tmp) / "book")])
+            self.assertIn("pages, not paragraphs", str(caught.exception))
 
 
 class ImageBuildGateTests(unittest.TestCase):

@@ -46,6 +46,10 @@ Commands, run from the repo root:
         Assemble the twelve numbered deliverables into handoff/, saying plainly
         which are finished, which are drafts and which do not exist yet.
 
+    python tools/kindle_studio/cli.py import --file draft.docx
+        Convert a Word document into manuscript.md, carrying headings, lists,
+        tables and images across, and reporting everything it could not carry.
+
     python tools/kindle_studio/cli.py facts --template
         Extract every checkable claim (numbers, money, dates, measures) into
         facts.csv. A claim with no basis recorded blocks the build.
@@ -75,6 +79,7 @@ if str(ROOT) not in sys.path:
 from tools.kindle_studio import (  # noqa: E402
     blueprint as blueprint_mod,
     cover as cover_mod,
+    docsource,
     epub,
     facts,
     figures as figures_mod,
@@ -417,7 +422,14 @@ def cmd_init(args) -> int:
         encoding="utf-8",
     )
     print(f"Scaffolded {book_rel}")
-    print("Next: fill manuscript.md, run 'cli.py figures', then 'cli.py cover', then 'cli.py build'.")
+    print(
+        "Next: put your manuscript in place. If you wrote it in Word or Google Docs,"
+        "\n      export it as .docx and run:"
+        f"\n        python3 tools/kindle_studio/cli.py import --file DRAFT.docx"
+        f" --project {book_rel}"
+        "\n      Otherwise edit manuscript.md yourself."
+        "\n      Then run 'cli.py figures', 'cli.py cover' and 'cli.py build'."
+    )
     return 0
 
 
@@ -1215,6 +1227,48 @@ def cmd_demo(args) -> int:
     return 0
 
 
+def cmd_import(args) -> int:
+    """Bring a Word document in as manuscript.md, reporting what was left behind."""
+    project = Path(args.project).resolve() if args.project else Path.cwd() / "book"
+    try:
+        conversion = docsource.convert_to(
+            Path(args.file).expanduser(),
+            project,
+            force=args.force,
+            dry_run=args.dry_run,
+        )
+    except docsource.DocxError as error:
+        raise SystemExit(f"cannot import: {error}") from error
+
+    carried = conversion.counts()
+    print(f"Imported {Path(args.file).name}")
+    if carried:
+        for where in sorted(carried):
+            print(f"  carried    {where}: {carried[where]}")
+    for note in conversion.notes:
+        if note.kind != "carried":
+            print(f"  {note.mark:<9}  {note.where}: {note.message}")
+    if not conversion.parsed:
+        print(f"\nFAIL: the converted text was rejected by the toolkit parser: {conversion.parse_error}")
+        return 1
+    print(
+        f"\n{conversion.chapters} chapters, {conversion.words:,} words, "
+        f"{len(conversion.images)} image(s)"
+    )
+    if args.dry_run:
+        print("Dry run: nothing was written. The converted text is below.\n")
+        print(conversion.markdown)
+        return 0 if conversion.ok else 1
+    print(f"Wrote {project / 'manuscript.md'} and {project / 'build' / 'import-report.md'}")
+    if conversion.errors:
+        print(
+            f"\n{len(conversion.errors)} item(s) need you before the book is whole: "
+            "see build/import-report.md. The words are all there; the gaps are listed."
+        )
+        return 1
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="kindle-studio", description=__doc__)
     # --project is accepted before or after the command. SUPPRESS keeps the
@@ -1257,6 +1311,19 @@ def main(argv: list[str] | None = None) -> int:
         "handoff",
         parents=[common],
         help="assemble the numbered deliverable set into handoff/",
+    )
+
+    importer = sub.add_parser(
+        "import",
+        parents=[common],
+        help="convert a Word .docx into manuscript.md",
+    )
+    importer.add_argument("--file", required=True, help="the .docx to convert")
+    importer.add_argument(
+        "--force", action="store_true", help="overwrite an existing manuscript.md"
+    )
+    importer.add_argument(
+        "--dry-run", action="store_true", help="print the converted text, write nothing"
     )
 
     pre = sub.add_parser(
@@ -1332,6 +1399,7 @@ def main(argv: list[str] | None = None) -> int:
         "handoff": cmd_handoff,
         "preflight": cmd_preflight,
         "provenance": cmd_provenance,
+        "import": cmd_import,
     }
     return handlers[args.command](args)
 

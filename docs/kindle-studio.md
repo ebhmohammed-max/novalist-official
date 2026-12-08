@@ -114,6 +114,74 @@ This is what the code actually does, checked from inside this sandbox.
 
 ---
 
+## Bringing in a Word document
+
+You probably did not write your book in Markdown. Export it from Word, LibreOffice
+or Google Docs as **.docx**, then:
+
+```
+python3 tools/kindle_studio/cli.py init --project book/ --title "..." --author "..."
+python3 tools/kindle_studio/cli.py import --file draft.docx --project book/
+```
+
+`import` writes `book/manuscript.md`, copies the document's images into
+`book/images/`, and writes `book/build/import-report.md` describing what moved.
+Add `--dry-run` to see the converted text without writing anything.
+
+A `.docx` is a zip of XML, so this needs no library and no Word installation.
+It carries across:
+
+| In Word | In manuscript.md |
+| --- | --- |
+| Heading 1 / 2 / 3 | `#` / `##` / `###` |
+| Title and Subtitle | front matter, `# Title` |
+| Body paragraphs | plain paragraphs |
+| Bullet lists | `- item` |
+| Numbered lists | `1. item`, restarting per list |
+| Tables | a Markdown table |
+| Block quotes | `> quote` |
+| Inline images | `![](images/...)` plus the bytes |
+| Bold and italic | the words, without the emphasis |
+
+**Chapters are found by heading, not by guessing.** The shallowest heading level
+in the document becomes the chapter level: a manuscript that uses only Heading 2
+works, and the report says the level was relocated. If no paragraph uses a
+heading style at all, the import **fails** and names the fix (apply Heading 1 to
+your chapter titles) rather than inventing chapters from blank lines.
+
+### What it will not carry, and says so
+
+These are reported per occurrence in `build/import-report.md`, never dropped
+silently:
+
+- **Bold and italic**, because the manuscript format carries no inline styling:
+  emphasis belongs to the stylesheet. The words are kept; the formatting is not.
+- **Comments, footnotes, endnotes, text boxes and equations**, which sit outside
+  the paragraph flow.
+- **Tracked changes**: the text is converted as Word shows it with changes
+  accepted, so insertions stay and deletions go.
+- **Merged table cells**, padded to a rectangular grid, because a Markdown table
+  is a grid.
+
+It also refuses, with a specific reason rather than a stack trace: `.doc` (the
+old binary format — re-save it), `.pdf` (stores pages, not paragraphs), a `.docx`
+that is really a renamed `.doc`, and a zip that is not a Word document.
+
+### Two rules it follows
+
+**It never writes prose.** It moves your text and inserts one heading only when
+front matter would otherwise have nowhere to sit, and flags that heading in the
+report. An image with no alt text is an **error**, not filled in with a
+description the tool made up — the build will block until you write one.
+
+**It checks its own output.** The converted Markdown is parsed by the toolkit's
+parser before it is written. If the parser rejects it, that is a bug in the
+converter, and you are told rather than handed a project that fails later.
+
+`import` exits `1` when something needs you (a missing alt text, an image format
+EPUB cannot use), `2` when the file cannot be read at all. It will not overwrite
+an existing `manuscript.md` without `--force`.
+
 ## A project on disk
 
 ```
