@@ -238,12 +238,21 @@ def book_quality(
     else:
         points, evidence = 3, "no fact ledger: nothing is backing your numbers yet"
     card.add("Accuracy and sourcing", points, 10, evidence)
-    card.add(
-        "Formatting and technical polish",
-        5 if package_report.ok else 0,
-        5,
-        f"package validation verdict {package_report.verdict()}",
-    )
+    # A package that is over the delivery threshold is a costing decision the
+    # author has not made yet, not a formatting fault, so it costs points and
+    # says why rather than reading as polish.
+    oversize = [
+        finding
+        for finding in getattr(package_report, "findings", [])
+        if finding.code in {"package.size", "package.too-large"}
+    ]
+    if not package_report.ok:
+        polish, polish_note = 0, f"package validation verdict {package_report.verdict()}"
+    elif oversize:
+        polish, polish_note = 3, oversize[0].message
+    else:
+        polish, polish_note = 5, f"package validation verdict {package_report.verdict()}"
+    card.add("Formatting and technical polish", polish, 5, polish_note)
     card.add(
         "Look Inside strength",
         _backed("look_inside_pass", scores, gaps) * 5,
@@ -425,6 +434,9 @@ def gate(
         blockers.append(f"Human Authenticity Index {hai.total}/100 is below the 90 gate")
     if not package_report.ok:
         blockers.append(f"package validation returned {package_report.verdict()}")
+    for finding in getattr(package_report, "findings", []):
+        if finding.code == "package.too-large":
+            blockers.append(finding.message)
     if not licence_ok:
         blockers.append("the licence log has unresolved assets")
     if blockers:

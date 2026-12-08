@@ -136,7 +136,16 @@ class _Renderer:
             elif kind == "break":
                 out.append('<hr class="scene-break"/>')
             elif kind == "pre":
-                out.append(f"<pre>{_esc(value)}</pre>")
+                # A value that is itself a pair carries the fence's info string,
+                # i.e. the code language. It labels the block for the stylesheet
+                # and is never shown as the first line of the code.
+                if isinstance(value, tuple) and len(value) == 2:
+                    code, language = value
+                    out.append(
+                        f'<pre class="code-{_slug(str(language))}">{_esc(code)}</pre>'
+                    )
+                else:
+                    out.append(f"<pre>{_esc(value)}</pre>")
             elif kind == "table":
                 out.append(self._table(value))
         if list_open:

@@ -70,6 +70,27 @@ class Report:
         return "PASS"
 
 
+# KDP's published limits, as understood on the date in listing.py. The upload
+# cap is the one that matters: above it the file cannot be published at all.
+MAX_EPUB_MB = 650.0
+# Above this, the delivery fee is worth knowing about before pricing.
+DELIVERY_WARNING_MB = 3.0
+DELIVERY_FEE_PER_MB = 0.15  # US marketplace, 70% plan, kept in step with listing.py
+
+
+def _heaviest(names: list[str], archive: zipfile.ZipFile, limit: int = 3) -> str:
+    """The largest entries in the archive, so the author knows what to shrink."""
+    sized = sorted(
+        (
+            (info.file_size, info.filename)
+            for info in archive.infolist()
+            if info.filename != "mimetype"
+        ),
+        reverse=True,
+    )[:limit]
+    return ", ".join(f"{name.rsplit('/', 1)[-1]} {size / 1048576:.1f} MB" for size, name in sized)
+
+
 def check_package(path: Path) -> Report:
     """Structural validation of a built EPUB."""
     report = Report()
@@ -167,11 +188,25 @@ def check_package(path: Path) -> Report:
                 report.warning("package.placeholder", f"{name}: contains placeholder text")
 
         size = path.stat().st_size
-        if size > 3 * 1024 * 1024:
+        megabytes = size / 1048576
+        if megabytes > MAX_EPUB_MB:
+            # Not a warning. KDP refuses the upload, so a book that reaches this
+            # point is not publishable in this form, and telling the author to
+            # "check whether figures can be tightened" understates it.
+            heaviest = _heaviest(names, archive, limit=3)
+            report.error(
+                "package.too-large",
+                f"file is {megabytes:.1f} MB and KDP's upload limit for an eBook is "
+                f"{MAX_EPUB_MB:.0f} MB. Heaviest files: {heaviest}. Compress or resample "
+                "the images before uploading.",
+            )
+        elif megabytes > DELIVERY_WARNING_MB:
             report.warning(
                 "package.size",
-                f"file is {size / 1048576:.1f} MB; the 70% royalty plan charges a delivery "
-                "fee on size, so check whether figures can be tightened",
+                f"file is {megabytes:.1f} MB; the 70% royalty plan charges "
+                f"${DELIVERY_FEE_PER_MB:.2f} per MB of delivery, so every sale costs "
+                f"${megabytes * DELIVERY_FEE_PER_MB:.2f} in delivery alone. "
+                f"Heaviest files: {_heaviest(names, archive, limit=3)}",
             )
         report.note("package.size-info", f"{len(names)} files, {size / 1024:.0f} KB")
 

@@ -88,6 +88,26 @@ and still earned 10/10 for packaging. That is now a blocking error,
 
 The check runs on headings and body paragraphs, tables included.
 
+### File size is a cost, and a limit
+
+An illustrated book grows fast. Each image is stored as it is, so forty plates at
+a couple of megabytes each make an EPUB that KDP charges delivery on for every
+single sale — at $0.15 per MB on the 70% plan, a 32 MB book costs **$4.80 in
+delivery** before the royalty on a $6.99 title.
+
+`build` and `preflight` now treat that as more than a note:
+
+| Size | Verdict |
+| --- | --- |
+| under 3 MB | silent |
+| over 3 MB | warning `package.size`, naming the three heaviest files and the delivery cost per sale |
+| over 650 MB | **error** `package.too-large` — KDP will not accept the upload |
+
+An oversized package loses technical-polish points and **blocks the gate**,
+because it cannot be published at all. The delivery cost is also deducted from
+polish, so a book that would earn twenty cents a sale does not read as
+technically finished.
+
 ### Two vocabularies, now cross-referenced
 
 Figures and covers have separate palettes — `slate ink warm forest jade` against
@@ -543,7 +563,7 @@ band, the score still depends on the author's own read-aloud confirmation in
 python3 tools/kindle_studio/cli.py demo --project demo/
 ```
 
-`demo` writes a small complete project — a 422-word illustrated guide, figure
+`demo` writes a small complete project — a 381-word illustrated guide, figure
 specs, three cover concepts, a full provenance log, a passing scorecard, a
 `LICENCES.md` and one image in `images/` referenced from the text — so you can
 run `figures`, `cover`, `build`, `prose`, `score` and `report` in order and see

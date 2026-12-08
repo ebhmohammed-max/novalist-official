@@ -86,7 +86,11 @@ class Chapter:
         for block in self.blocks:
             if isinstance(block, tuple):
                 kind, value = block
-                if kind in {"p", "h2", "h3", "quote", "li", "ol", "note", "try", "pre"}:
+                if kind == "pre":
+                    # A labelled fence stores (code, language); count the code.
+                    code = value[0] if isinstance(value, tuple) else value
+                    total += len(str(code).split())
+                elif kind in {"p", "h2", "h3", "quote", "li", "ol", "note", "try"}:
                     total += len(str(value).split())
                 elif kind == "table":
                     table: Table = value
@@ -183,12 +187,19 @@ def parse(text: str) -> Document:
             ensure().blocks.append(("h3", stripped[4:].strip()))
             continue
         if stripped.startswith("```"):
-            fence = [stripped[3:].strip()]
+            # The text after the opening fence is an info string — the language
+            # of the code, as in ```python — not the first line of it. It was
+            # being rendered to the reader as part of the listing.
+            info = stripped[3:].strip()
+            fence: list[str] = []
             while index < len(lines) and not lines[index].strip().startswith("```"):
                 fence.append(lines[index].rstrip())
                 index += 1
             index += 1  # closing fence
-            ensure().blocks.append(("pre", "\n".join(fence)))
+            code = "\n".join(fence)
+            # Blocks are (kind, value) pairs everywhere else, so the label rides
+            # inside the value rather than widening the tuple.
+            ensure().blocks.append(("pre", (code, info) if info else code))
             continue
 
         figure = FIG_RE.match(stripped)

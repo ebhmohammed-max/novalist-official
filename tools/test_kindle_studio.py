@@ -1934,6 +1934,126 @@ class ListingTests(unittest.TestCase):
 # ── end-to-end ──────────────────────────────────────────────────────────────
 
 
+class CodeFenceTests(unittest.TestCase):
+    """The language label belongs in a class, never in the reader's text."""
+
+    def build(self, tmp: Path, text: str):
+        document = manuscript.parse(text)
+        meta = matter.BookMeta(title="T", author="A", book_code="X")
+        out = tmp / "x.epub"
+        epub.build(document, meta, None, [], {}, out)
+        with zipfile.ZipFile(out) as archive:
+            return archive.read("OEBPS/text/c000.xhtml").decode()
+
+    def test_the_info_string_is_not_the_first_line_of_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            chapter = self.build(Path(tmp), "# Code\n\n```python\nprint(1)\n```\n")
+            self.assertNotIn(">python\n", chapter)
+            self.assertIn('<pre class="code-python">print(1)</pre>', chapter)
+
+    def test_a_fence_without_a_language_is_plain(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            chapter = self.build(Path(tmp), "# Code\n\n```\nplain code\n```\n")
+            self.assertIn("<pre>plain code</pre>", chapter)
+
+    def test_an_empty_fence_does_not_emit_a_stray_newline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            chapter = self.build(Path(tmp), "# Code\n\n```\n```\n")
+            self.assertNotIn("<pre>\n", chapter)
+
+    def test_code_is_escaped_and_the_label_is_not_counted_as_words(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            chapter = self.build(Path(tmp), "# Code\n\n```html\n<div>&</div>\n```\n")
+            self.assertIn("&lt;div&gt;&amp;&lt;/div&gt;", chapter)
+        document = manuscript.parse("# Code\n\n```python\nprint(1)\n```\n")
+        self.assertEqual(1, document.word_count)
+
+
+class PackageSizeTests(unittest.TestCase):
+    """KDP refuses an oversized upload, so it cannot be a warning."""
+
+    def package(self, tmp: Path, extra: bytes = b"", name: str = "OEBPS/images/heavy.png") -> Path:
+        """A structurally valid EPUB plus one heavy image."""
+        import zipfile as _zipfile
+
+        path = tmp / "book.epub"
+        files = {
+            "mimetype": b"application/epub+zip",
+            "META-INF/container.xml": (
+                b'<?xml version="1.0"?><container><rootfiles>'
+                b'<rootfile full-path="OEBPS/content.opf"/></rootfiles></container>'
+            ),
+            "OEBPS/content.opf": (
+                b'<?xml version="1.0"?><package version="3.0"><metadata/>'
+                b'<manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" '
+                b'properties="nav"/><item id="ncx" href="toc.ncx" '
+                b'media-type="application/x-dtbncx+xml"/></manifest>'
+                b'<spine><itemref idref="nav"/></spine></package>'
+            ),
+            "OEBPS/nav.xhtml": b"<html><body><p>nav</p></body></html>",
+            "OEBPS/toc.ncx": b"<ncx/>",
+        }
+        if extra:
+            files[name] = extra
+        with _zipfile.ZipFile(path, "w", _zipfile.ZIP_STORED) as archive:
+            for entry, data in files.items():
+                info = _zipfile.ZipInfo(entry)
+                info.compress_type = (
+                    _zipfile.ZIP_STORED if entry == "mimetype" else _zipfile.ZIP_DEFLATED
+                )
+                archive.writestr(info, data)
+        return path
+
+    def test_an_epub_past_the_upload_limit_is_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Random bytes do not compress, so the archive really is over the cap.
+            import os
+
+            path = self.package(
+                Path(tmp), os.urandom(int(validate.MAX_EPUB_MB * 1048576) + 4096)
+            )
+            report = validate.check_package(path)
+            self.assertIn("package.too-large", [f.code for f in report.errors])
+            self.assertFalse(report.ok)
+
+    def test_the_delivery_warning_names_the_heaviest_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            import os
+
+            path = self.package(Path(tmp), os.urandom(5 * 1048576))
+            report = validate.check_package(path)
+            warning = next(f for f in report.warnings if f.code == "package.size")
+            self.assertIn("heavy.png", warning.message)
+            self.assertIn("delivery alone", warning.message)
+
+    def test_the_costing_figure_is_the_projects_own_arithmetic(self):
+        # 32 MB at $0.15/MB is $4.80, which is most of a $6.99 sale.
+        self.assertAlmostEqual(32 * validate.DELIVERY_FEE_PER_MB, 4.80, places=2)
+
+    def test_an_oversize_package_blocks_the_gate(self):
+        from tools.kindle_studio import validate as v
+
+        report = v.Report()
+        report.error("package.too-large", "file is 700 MB and KDP's limit is 650 MB")
+        bqi = scorecards.Scorecard("BQI")
+        bqi.add("Everything", 100, 100, "fine")
+        hai = scorecards.Scorecard("HAI")
+        hai.add("Everything", 100, 100, "fine")
+        verdict, blockers = scorecards.gate(bqi, hai, report, True, [])
+        self.assertEqual("NOT READY", verdict)
+        self.assertTrue(any("650 MB" in b for b in blockers))
+
+    def test_an_oversize_package_loses_polish_points(self):
+        from tools.kindle_studio import validate as v
+
+        report = v.Report()
+        report.warning("package.size", "file is 32.0 MB; delivery costs $4.80 a sale")
+        document = manuscript.parse("# One\nProse.\n")
+        card = scorecards.book_quality(document, report, [], None, {}, None, None, [], None)
+        criterion = next(c for c in card.criteria if c.name.startswith("Formatting"))
+        self.assertEqual(3, criterion.points)
+
+
 class DisclosureContradictionTests(unittest.TestCase):
     """The log must not say two opposite things in adjacent columns.
 
