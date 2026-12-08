@@ -1934,6 +1934,71 @@ class ListingTests(unittest.TestCase):
 # ── end-to-end ──────────────────────────────────────────────────────────────
 
 
+class LanguageAwarenessTests(unittest.TestCase):
+    """Flesch was fitted to English. Outside it, a number must not pretend to
+    be a reading age, and the scorecard must not deduct for a band that does
+    not apply."""
+
+    DE = ("# Kapitel eins\n\nJeden Abend stehen dir drei Pfannen zur Verfügung, "
+          "und du benutzt alle drei. Keine davon spart Zeit.\n")
+
+    def test_english_keeps_the_band_rule(self):
+        report = prose.analyse(manuscript.parse(self.DE), language="en")
+        self.assertTrue(report.english)
+
+    def test_a_german_book_is_not_judged_by_the_english_band(self):
+        report = prose.analyse(manuscript.parse(self.DE), language="de")
+        self.assertFalse(report.english)
+        self.assertIn("fitted to English", report.summary())
+        self.assertIn("de", report.summary())
+
+    def test_the_band_costs_no_points_outside_english(self):
+        from tools.kindle_studio import validate
+
+        document = manuscript.parse(self.DE)
+        report = prose.analyse(document, language="de")
+        card = scorecards.book_quality(
+            document, validate.Report(), [], None, {"readability_pass": False}, report, None, []
+        )
+        criterion = next(c for c in card.criteria if c.name == "Readability and voice")
+        self.assertEqual(6, criterion.points)  # 2 for no read-aloud pass + 4, not +1
+        self.assertIn("no reading-grade band applied", criterion.evidence)
+
+    def test_english_outside_the_band_still_loses_the_point(self):
+        from tools.kindle_studio import validate
+
+        document = manuscript.parse("# One\nShort.\n")
+        report = prose.analyse(document, language="en")
+        card = scorecards.book_quality(
+            document, validate.Report(), [], None, {}, report, None, []
+        )
+        criterion = next(c for c in card.criteria if c.name == "Readability and voice")
+        self.assertEqual(3, criterion.points)
+
+    def test_a_regional_english_tag_still_counts_as_english(self):
+        for tag in ("en-GB", "en-us", "en"):
+            self.assertTrue(prose.analyse(manuscript.parse(self.DE), language=tag).english)
+
+
+class SentenceSplitterTests(unittest.TestCase):
+    def test_a_numeric_time_is_not_a_sentence_break(self):
+        self.assertEqual(2, len(prose.sentences("Er kam um 18.30 Uhr an. Sie ging.")))
+
+    def test_a_decimal_is_not_a_sentence_break(self):
+        self.assertEqual(2, len(prose.sentences("The pan is 2.5 kg. It is light.")))
+
+    def test_a_currency_amount_is_not_a_sentence_break(self):
+        self.assertEqual(2, len(prose.sentences("It cost $3.50. Cheap.")))
+
+    def test_a_closing_guillemet_stays_with_its_sentence(self):
+        parts = prose.sentences("Il a dit « c'est fini. » Puis il est parti.")
+        self.assertEqual(2, len(parts))
+        self.assertTrue(parts[0].endswith("»"))
+
+    def test_abbreviations_still_do_not_split(self):
+        self.assertEqual(2, len(prose.sentences("Dr. Smith arrived. He left.")))
+
+
 class PlaceholderTests(unittest.TestCase):
     """Unfilled text must not reach a reader, and must not earn points either."""
 

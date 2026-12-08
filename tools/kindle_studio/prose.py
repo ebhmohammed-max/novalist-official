@@ -17,6 +17,16 @@ from dataclasses import dataclass, field
 
 VOWELS = "aeiouy"
 
+# Flesch and Flesch-Kincaid were fitted to English school texts. The vowel-group
+# syllable counter below is an English approximation too: it has no idea that
+# "Spülmaschinenbeladungsstrategie" is one word with eleven syllables, or that
+# "créées" is two. The numbers are still worth reporting in another language as
+# *relative* evidence — a chapter that is harder than its neighbours usually is —
+# but the 7-to-9 band is an English target and is not a verdict on a German or
+# Spanish manuscript.
+ENGLISH = {"en", "en-gb", "en-us", "en-au", "en-ca", "eng", "english"}
+BAND = (7.0, 9.0)
+
 # Phrases that read as filler to a reader and as a tell to an editor. Kept to
 # constructions that are almost never the best wording, not merely common ones.
 GENERIC_PHRASES = (
@@ -105,17 +115,33 @@ class ProseReport:
     grade: float
     ease: float
     long_ratio: float
+    # A Flesch grade is only meaningful against English (or close) text; below
+    # that threshold the scorecards stop treating the band as a fault.
+    language: str = "en"
+
+    @property
+    def english(self) -> bool:
+        """Whether the 7-9 band means what it says for this manuscript."""
+        return _is_measurable(self.language)
 
     @property
     def worst_grade(self) -> float:
         return max((c.grade for c in self.chapters), default=0.0)
 
     def summary(self) -> str:
-        return (
+        line = (
             f"{self.words:,} words, {self.sentences:,} sentences, "
             f"grade {self.grade:.1f}, ease {self.ease:.0f}, "
             f"{self.long_ratio:.0%} of sentences over 28 words"
         )
+        if not self.english:
+            line += (
+                f"\nThe grade and ease figures are Flesch scores, which were fitted to "
+                f"English. For a manuscript in '{self.language}' the syllable count is an "
+                "approximation, so read them as a comparison between chapters, not as "
+                "a reading age."
+            )
+        return line
 
 
 def syllables(word: str) -> int:
@@ -135,16 +161,40 @@ def syllables(word: str) -> int:
     return max(1, count)
 
 
+# A dot between two digits is a decimal, a time or an ordinal, never a stop:
+# German writes 18.30 Uhr, French writes 3,5 (and English 3.5), Spanish writes
+# 1.000 for a thousand. Split there and every numeric sentence becomes two.
+NUMERIC_DOT = re.compile(r"(?<=\d)\.(?=\d)")
+
+# A closing guillemet, quote or bracket that opens a sentence after a split.
+ORPHAN_CLOSER = re.compile(rf"^(?:[{CLOSERS}]+)\s+")
+
+
 def sentences(text: str) -> list[str]:
     """Split into sentences, protected against the usual false stops."""
-    guarded = text
+    guarded = NUMERIC_DOT.sub("\u2024", text)
     for abbreviation in ABBREVIATIONS:
         guarded = re.sub(
             rf"\b({re.escape(abbreviation)})\.", rf"\1<STOP>", guarded, flags=re.IGNORECASE
         )
     guarded = guarded.replace("<STOP>", "\u2024")
-    parts = [part.strip().replace("\u2024", ".") for part in SENTENCE_SPLIT.split(guarded)]
-    return [part for part in parts if WORD.search(part)]
+    parts = [part.strip() for part in SENTENCE_SPLIT.split(guarded)]
+    # French and German put the closing guillemet after the stop: « c'est fini. »
+    # The split leaves `»` at the head of the next piece, which then counts as a
+    # sentence of its own. Give it back to the sentence it closes.
+    merged: list[str] = []
+    for part in parts:
+        if merged and ORPHAN_CLOSER.match(part) and len(part) > 1:
+            closer = ORPHAN_CLOSER.match(part).group(0).strip()
+            merged[-1] = merged[-1] + closer
+            rest = part[len(ORPHAN_CLOSER.match(part).group(0)) :]
+            if rest.strip():
+                merged.append(rest.strip())
+        else:
+            merged.append(part)
+    return [
+        part.replace("\u2024", ".") for part in merged if part and WORD.search(part)
+    ]
 
 
 def flesch(count_words: int, count_sentences: int, count_syllables: int) -> tuple[float, float]:
@@ -156,8 +206,24 @@ def flesch(count_words: int, count_sentences: int, count_syllables: int) -> tupl
     return round(ease, 1), round(grade, 1)
 
 
-def analyse(document, long_sentence=28, wall_of_text=140) -> ProseReport:
-    """Measure a parsed manuscript. Advisory only: nothing here blocks a build."""
+def _is_measurable(language: str) -> bool:
+    """True when Flesch is a calibrated measure for this language.
+
+    Only English is. Everything else is reported with a caveat rather than a
+    pass, because a number that looks authoritative and is not is worse than
+    no number: it invites a decision on false evidence.
+    """
+    tag = (language or "en").strip().lower()
+    return tag in ENGLISH or tag.split("-")[0] in ENGLISH
+
+
+def analyse(document, long_sentence=28, wall_of_text=140, language: str = "en") -> ProseReport:
+    """Measure a parsed manuscript. Advisory only: nothing here blocks a build.
+
+    `language` is the BCP-47 tag from book.json. It does not change the
+    arithmetic — the same Flesch formula is applied — it changes what the
+    report claims the numbers mean.
+    """
     chapters: list[ChapterStats] = []
     findings: list[Finding] = []
 
@@ -304,8 +370,19 @@ def analyse(document, long_sentence=28, wall_of_text=140) -> ProseReport:
             Finding(
                 "prose.reading-level",
                 0,
-                f"reading grade {grade:.1f}; practical non-fiction sits best at 7 to 9"
-                + (" (dense)" if grade > 10.5 else " (simpler than the audience expects)"),
+                (
+                    f"reading grade {grade:.1f}; practical non-fiction sits best at 7 to 9"
+                    if _is_measurable(language)
+                    else (
+                        f"reading grade {grade:.1f} by an English formula; treat it as a "
+                        "relative measure between chapters, not an absolute level"
+                    )
+                )
+                + (
+                    (" (dense)" if grade > 10.5 else " (simpler than the audience expects)")
+                    if _is_measurable(language)
+                    else ""
+                ),
             )
         )
 
@@ -317,6 +394,7 @@ def analyse(document, long_sentence=28, wall_of_text=140) -> ProseReport:
         grade=grade,
         ease=ease,
         long_ratio=long_ratio,
+        language=language,
     )
 
 

@@ -428,6 +428,30 @@ Exit codes: `0` clean, `1` blocked, `2` usage.
 
 ---
 
+### If the book is not in English
+
+The reading grade is Flesch-Kincaid, fitted to English school texts, and the
+syllable counter is an English vowel-group approximation. It has no idea that
+`Spülmaschinenbeladungsstrategie` is one word with eleven syllables.
+
+So for a manuscript whose `language` is not English, `prose` still measures and
+still reports, but it says so:
+
+- the summary carries the caveat, naming the language;
+- the reading-level finding says "by an English formula; treat it as a relative
+  measure between chapters";
+- the scorecard **applies no band** rather than failing one that does not
+  measure this text. A German manuscript is not deducted four points for a
+  number that was never calibrated for it.
+
+Relative evidence is still real evidence: a chapter that reads harder than its
+neighbours usually does. What is refused is treating an uncalibrated number as an
+absolute verdict.
+
+The sentence splitter also handles the punctuation that made the numbers wrong
+before: `18.30 Uhr` and `2.5 kg` are not sentence breaks, and a French closing
+`»` stays with the sentence it closes instead of becoming one of its own.
+
 ## Prose quality
 
 `prose` measures the manuscript and changes nothing. It counts syllables,

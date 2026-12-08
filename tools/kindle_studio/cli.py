@@ -683,7 +683,7 @@ def cmd_score(args) -> int:
         package_report.error("package.absent", "no built EPUB; run 'cli.py build' first")
 
     log = _load_provenance(project)
-    prose_report = prose.analyse(document)
+    prose_report = prose.analyse(document, language=_meta(book).language)
     fact_ledger = _load_ledger(project, document)
     bqi = scorecards.book_quality(
         document,
@@ -787,7 +787,7 @@ def cmd_preflight(args) -> int:
         _render_figures(project, write=False),
         _render_cover(project, write=False)[1],
         scores,
-        prose.analyse(document),
+        prose.analyse(document, language=_meta(book).language),
         ledger,
         log.rows,
     )
@@ -885,8 +885,9 @@ def _first(report) -> str:
 
 def cmd_prose(args) -> int:
     project = _project(args.project)
+    book = _load_json(project / "book.json")
     document = _document(project)
-    report = prose.analyse(document)
+    report = prose.analyse(document, language=_meta(book).language)
     print(prose.render(report))
     return 0
 
@@ -930,7 +931,7 @@ def cmd_report(args) -> int:
         book, document, _figure_assets(project), cover_png, _image_names(project)
     )
     log = _load_provenance(project)
-    prose_report = prose.analyse(document)
+    prose_report = prose.analyse(document, language=_meta(book).language)
     fact_ledger = _load_ledger(project, document)
     bqi = scorecards.book_quality(
         document,

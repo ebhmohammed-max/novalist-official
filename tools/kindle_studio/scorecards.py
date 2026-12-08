@@ -123,19 +123,35 @@ def book_quality(
     )
     readability = scores.get("readability_pass")
     grade = getattr(prose_report, "grade", 0.0)
+    # The 7-to-9 band is an English target, computed with an English syllable
+    # count. Applying it as a penalty to a Spanish or German manuscript would be
+    # a deduction on evidence that does not measure the thing it claims to.
+    measurable = getattr(prose_report, "english", True) if prose_report is not None else True
+    language = getattr(prose_report, "language", "en") if prose_report is not None else "en"
     level_fits = 7.0 <= grade <= 9.0
-    voice_points = (6 if readability else 2) + (4 if level_fits else 1)
     if prose_report is None:
-        voice_points = 10 if readability else 4
-    card.add(
-        "Readability and voice",
-        min(10, voice_points),
-        10,
-        (
+        voice_points, note = (10 if readability else 4), ""
+    elif measurable:
+        voice_points = (6 if readability else 2) + (4 if level_fits else 1)
+        note = (
             f"reading grade {grade:.1f} is inside the 7-9 band; "
             if level_fits
             else (f"reading grade {grade:.1f} is outside the 7-9 band; " if grade else "")
         )
+    else:
+        # A Flesch score is still real evidence of relative difficulty, so it is
+        # worth the same as being in the band, not the same as failing it.
+        voice_points = (6 if readability else 2) + 4
+        note = (
+            f"no reading-grade band applied: the Flesch formula was fitted to "
+            f"English and this manuscript is '{language}' (measured grade {grade:.1f}, "
+            "comparable between chapters only); "
+        )
+    card.add(
+        "Readability and voice",
+        min(10, voice_points),
+        10,
+        note
         + ("author confirmed the read-aloud pass" if readability else "no read-aloud pass recorded yet"),
     )
     # A measured ledger beats a ticked box. The checkbox is only the fallback
