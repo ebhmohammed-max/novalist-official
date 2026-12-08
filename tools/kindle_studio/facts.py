@@ -24,6 +24,7 @@ Three kinds of entry, so the ledger is not all-or-nothing:
 from __future__ import annotations
 
 import csv
+import datetime
 import io
 import re
 from dataclasses import dataclass, field
@@ -36,6 +37,28 @@ BASIS_LABELS = {
     "derived": "it follows arithmetically from other claims in this book",
 }
 UNVERIFIED = "unverified"
+
+# A date the ledger can be held to. "soon", "last year" and "TBC" all used to
+# pass as a check date, which let a row look dated while saying nothing.
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+# References that point at nothing. A row marked `source` with "see above" in
+# the reference column has a source the way a blank page has a citation.
+EMPTY_REFERENCES = {
+    "see above",
+    "see below",
+    "same",
+    "as above",
+    "ibid",
+    "ibid.",
+    "n/a",
+    "na",
+    "none",
+    "tbc",
+    "tbd",
+    "?",
+    "-",
+}
 
 LEDGER_COLUMNS = (
     "id",
@@ -122,6 +145,15 @@ class Row:
     def reference_required(self) -> bool:
         """A derived claim points at other rows; every other basis needs a source."""
         return self.basis in {"source", "witnessed", "measured", "derived"}
+
+    @property
+    def reference_is_empty_phrase(self) -> bool:
+        """The reference column is filled in, but with something that names nothing."""
+        return normalize(self.reference) in EMPTY_REFERENCES
+
+    @property
+    def date_invalid(self) -> bool:
+        return bool(self.checked) and not DATE_RE.match(self.checked)
 
 
 @dataclass
@@ -304,6 +336,31 @@ class Ledger:
         return [row for row in self.rows if row.basis == "source" and not row.checked]
 
     @property
+    def placeholder_sources(self) -> list[Row]:
+        """Rows whose reference is a phrase that points at nothing in particular."""
+        return [row for row in self.rows if row.backed and row.reference_is_empty_phrase]
+
+    @property
+    def bad_dates(self) -> list[Row]:
+        """Rows whose check date is not a date, or is in the future.
+
+        A check performed in 2099 has not happened yet. The ledger is the one
+        place that can notice, and it used to report "every claim has a date"
+        for a column reading "soon".
+        """
+        today = datetime.date.today().isoformat()
+        return [
+            row
+            for row in self.rows
+            if row.date_invalid or (DATE_RE.match(row.checked) and row.checked > today)
+        ]
+
+    @property
+    def misd(self) -> list[Row]:
+        """Rows with a check date that cannot be read as a date."""
+        return [row for row in self.rows if row.date_invalid]
+
+    @property
     def unmatched_rows(self) -> list[Row]:
         """Rows describing text that is no longer in the manuscript."""
         keys = {claim.key() for claim in self.claims}
@@ -342,8 +399,24 @@ class Ledger:
             problems.append(
                 f"{row.id}: {row.claim!r} is marked {row.basis} but names no reference"
             )
+        for row in self.placeholder_sources:
+            problems.append(
+                f"{row.id}: {row.claim!r} says its reference is {row.reference!r}, "
+                "which names no source"
+            )
         for row in self.undated:
             problems.append(f"{row.id}: {row.claim!r} has no check date")
+        for row in self.bad_dates:
+            if DATE_RE.match(row.checked):
+                problems.append(
+                    f"{row.id}: {row.claim!r} is dated {row.checked!r}, which has "
+                    "not happened yet; a check you have not made is not a check"
+                )
+            else:
+                problems.append(
+                    f"{row.id}: {row.claim!r} was checked on {row.checked!r}; a "
+                    "check date must be written YYYY-MM-DD"
+                )
         for claim in self.unlogged:
             problems.append(
                 f"unlogged {claim.kind} in {claim.chapter!r}: {claim.text!r}"

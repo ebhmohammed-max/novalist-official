@@ -2415,6 +2415,94 @@ class PaletteMessageTests(unittest.TestCase):
         self.assertIn("midnight", message)
 
 
+class FactDateAndReferenceTests(unittest.TestCase):
+    """A ledger row must name a source and a date that is a date.
+
+    The ledger used to accept any non-empty string in either column, so a row
+    reading `see above` / `soon` produced the summary "Every checkable claim has
+    a basis, a reference and a date."
+    """
+
+    def document(self):
+        return manuscript.parse("# Rules\nIt takes 45 minutes.\n")
+
+    def ledger(self, rows: str):
+        return facts.audit(self.document(), facts.parse(rows))
+
+    def test_a_word_instead_of_a_date_is_refused(self):
+        ledger = self.ledger(
+            "id,claim,basis,reference,checked\nF001,45 minutes,measured,timings,soon\n"
+        )
+        self.assertFalse(ledger.clean)
+        self.assertTrue(any("YYYY-MM-DD" in p for p in ledger.blocking()), ledger.blocking())
+
+    def test_a_future_date_is_refused(self):
+        ledger = self.ledger(
+            "id,claim,basis,reference,checked\nF001,45 minutes,measured,timings,2099-01-01\n"
+        )
+        self.assertFalse(ledger.clean)
+        self.assertTrue(any("not happened" in p for p in ledger.blocking()), ledger.blocking())
+
+    def test_a_slash_date_is_refused(self):
+        ledger = self.ledger(
+            "id,claim,basis,reference,checked\nF001,45 minutes,measured,timings,07/12/2026\n"
+        )
+        self.assertTrue(any("2026" in p for p in ledger.blocking()), ledger.blocking())
+
+    def test_a_real_past_date_passes(self):
+        ledger = self.ledger(
+            "id,claim,basis,reference,checked\nF001,45 minutes,measured,timings,2026-12-07\n"
+        )
+        self.assertTrue(ledger.clean, ledger.blocking())
+
+    def test_a_reference_that_names_nothing_is_refused(self):
+        for phrase in ("see above", "ibid", "n/a", "TBC", "-"):
+            ledger = self.ledger(
+                f"id,claim,basis,reference,checked\n"
+                f"F001,45 minutes,source,{phrase},2026-12-07\n"
+            )
+            self.assertFalse(ledger.clean, f"{phrase!r} was accepted as a source")
+            self.assertTrue(
+                any("names no source" in p for p in ledger.blocking()), ledger.blocking()
+            )
+
+    def test_a_real_reference_still_passes(self):
+        ledger = self.ledger(
+            "id,claim,basis,reference,checked\n"
+            "F001,45 minutes,measured,three timed washes,2026-12-07\n"
+        )
+        self.assertTrue(ledger.clean, ledger.blocking())
+
+
+class ProjectFlagTests(unittest.TestCase):
+    """`--project` works before or after the command, for every command."""
+
+    def test_project_before_the_command_reaches_facts(self):
+        from tools.kindle_studio import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "book"
+            project.mkdir()
+            (project / "manuscript.md").write_text("# Rules\nIt takes 45 minutes.\n")
+            (project / "facts.csv").write_text(
+                "id,claim,basis,reference,checked\n"
+                "F001,45 minutes,measured,timings,2026-12-07\n"
+            )
+            self.assertEqual(cli.main(["--project", str(project), "facts"]), 0)
+
+    def test_project_before_the_command_reaches_niche(self):
+        from tools.kindle_studio import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "book"
+            project.mkdir()
+            (project / "niche.json").write_text(json.dumps(cli._demo_niche()))
+            # Scores 35/100, which is not a pass; the point is that it found the
+            # file at all. A missing project would raise SystemExit instead.
+            code = cli.main(["--project", str(project), "niche"])
+            self.assertIn(code, (0, 1))
+
+
 class MetricUnitTests(unittest.TestCase):
     def test_common_abbreviations_are_checkable_claims(self):
         for body, expected in (

@@ -1637,10 +1637,9 @@ def main(argv: list[str] | None = None) -> int:
 
     facts_parser = sub.add_parser(
         "facts",
+        parents=[common],
         help="audit the fact ledger against every checkable claim in the manuscript",
     )
-    common_again = [arg for arg in ("--project",) if arg]
-    facts_parser.add_argument("--project", default=None, help="project folder (default: ./book)")
     facts_parser.add_argument(
         "--template", action="store_true", help="write facts.csv from the claims found"
     )
@@ -1666,9 +1665,9 @@ def main(argv: list[str] | None = None) -> int:
 
     niche_parser = sub.add_parser(
         "niche",
+        parents=[common],
         help="score a niche dossier against the evidence you collected",
     )
-    niche_parser.add_argument("--project", default=None, help="project folder (default: ./book)")
     niche_parser.add_argument(
         "--niche-file", default=None, help="path to niche.json (default: PROJECT/niche.json)"
     )

@@ -754,6 +754,19 @@ a claim in the manuscript that never made it into the ledger, a basis with no
 reference, and a sourced claim with no date. A row that no longer appears in the
 manuscript is reported but does not block — that is an edit, not a hole.
 
+Two columns are checked rather than merely filled. The check date has to be
+written `YYYY-MM-DD` and cannot be in the future — a row dated `2099-01-01`
+records a check nobody has made. The reference cannot be a phrase that points
+nowhere: `see above`, `ibid`, `n/a`, `TBC` and a bare `-` are refused, because a
+reference that names no source is a blank cell with better manners. Both used to
+pass, and the ledger then reported *"Every checkable claim has a basis, a
+reference and a date"* for a row reading `see above` / `soon`.
+
+What it still does not do is judge the source. A reference of `my kitchen log`
+and a reference of `a 2019 study I have not opened` are treated alike. The
+ledger's claim is narrower than it looks, and deliberately so: it says you named
+something, not that the something is good.
+
 Two things this deliberately does not do:
 
 - **It does not decide whether a claim is true.** It records whether you can say

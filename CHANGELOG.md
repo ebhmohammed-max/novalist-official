@@ -23,6 +23,8 @@ could encounter in a previously released version.
 
 ### Added
 
+- **Kindle Author Studio fact ledger dates and references** — a check date must now be a real past date written `YYYY-MM-DD`, and a reference must name a source. Rows reading `checked: soon` or `reference: see above` used to count as sourced and dated, and the ledger printed "Every checkable claim has a basis, a reference and a date" over them.
+- **Kindle Author Studio `--project` placement** — `facts` and `niche` re-declared `--project` instead of sharing the common parser, so a `--project` given before the command name was silently overwritten and the command looked in `./book`.
 - **Kindle Author Studio image integrity** — `build` no longer packages a picture it has not read. A truncated download, a zero-byte file, or a JPEG named `.png` used to go into the EPUB intact and validate cleanly, showing the reader a broken image; each is now an error that stops the build before anything is written, and a failing pre-flight step names the file. Detection uses each format's signature and terminator, not a byte count, because a valid small PNG is 96 bytes.
 - **Kindle Author Studio duplicate and empty chapters** — two chapters sharing a title made the table of contents link both entries to the first one, leaving the second unreachable; the manuscript now refuses duplicate titles the way `blueprint.json` already did. A chapter heading with no text under it shipped as a blank page and passed every check; it is now an error.
 - **Kindle Author Studio pre-flight wording** — a failing pre-flight row printed "unknown problem" instead of the code and message, because it read an `items` attribute a `Report` never had.
