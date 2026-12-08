@@ -2415,6 +2415,90 @@ class PaletteMessageTests(unittest.TestCase):
         self.assertIn("midnight", message)
 
 
+class ListingClaimTests(unittest.TestCase):
+    """Claims authors actually write, and the honest sentence that looks like one."""
+
+    HONEST = (
+        # These must not fire. Over-blocking makes the check cheap to ignore.
+        "Dinner in 20 minutes, one pan, no recipe.",
+        "A four-week cooking plan for people who cook after work.",
+        "Trusted by 12,000 home cooks, measured from my own newsletter.",
+        "Four decisions that make weeknight cooking calmer, not faster.",
+        "I measured 18 minutes with a kitchen timer.",
+        "Not a meal-prep planner and not a 15-minute recipe collection.",
+    )
+    DISHONEST = (
+        "Clinically proven to reduce stress in 7 days.",
+        "Doctors recommend this method.",
+        "Award-winning author of the bestselling Quiet Kitchen.",
+        "Only 12 copies left at this price!",
+        "Lose 10 pounds in two weeks without dieting.",
+        "Scientifically proven techniques.",
+        "Fix your sleep in 7 days.",
+        "The secret doctors don't want you to know.",
+    )
+
+    def test_honest_marketing_copy_passes(self):
+        for text in self.HONEST:
+            self.assertEqual(listing.audit_text(text), [], text)
+
+    def test_the_usual_dishonest_claims_are_caught(self):
+        for text in self.DISHONEST:
+            self.assertTrue(listing.audit_text(text), f"not caught: {text}")
+
+    def test_the_problem_names_the_phrase_not_the_list_entry(self):
+        # It used to echo the tuple entry, so this reported containing 'cure'.
+        problems = listing.audit_text("Doctors recommend this method")
+        self.assertTrue(problems)
+        self.assertIn("Doctors recommend", problems[0])
+        self.assertNotIn("'cure'", problems[0])
+
+    def test_guaranteed_is_reported_once(self):
+        problems = listing.audit_text("Guaranteed results, or your money back")
+        self.assertEqual(len(problems), 1, problems)
+
+    def test_overlapping_scarcity_phrases_are_reported_once(self):
+        problems = listing.audit_text("Only 12 copies left at this price")
+        self.assertEqual(len(problems), 1, problems)
+
+
+class GateListingTests(unittest.TestCase):
+    """The publish gate must not ignore a dishonest description."""
+
+    def card(self):
+        """A card that passes on its own, so only the listing can change the verdict."""
+        card = scorecards.Scorecard("Book Quality Index")
+        card.add("Structure and flow", 100, 100, "fine")
+        hai = scorecards.Scorecard("Human Authenticity Index")
+        hai.add("Text written by the human", 100, 100, "fine")
+        return card, hai
+
+    def test_a_dishonest_listing_blocks_the_gate(self):
+        bqi, hai = self.card()
+        verdict, blockers = scorecards.gate(
+            bqi, hai, validate.Report(), True, [], ["description: contains 'Clinically proven'"]
+        )
+        self.assertEqual(verdict, "NOT READY")
+        self.assertTrue(any("listing:" in b for b in blockers), blockers)
+
+    def test_a_clean_listing_does_not_affect_the_gate(self):
+        bqi, hai = self.card()
+        verdict, blockers = scorecards.gate(bqi, hai, validate.Report(), True, [], [])
+        self.assertEqual(verdict, "PUBLISH READY", blockers)
+
+    def test_empty_keyword_slots_are_not_part_of_this_filter(self):
+        # The command filters to description:/keyword: rules; an empty slot is
+        # "7 of 7 keyword slots are filled", which is unfinished, not dishonest.
+        spec = {
+            "keywords": ["one pan cooking", "", "", "", "", "", ""],
+            "description": {},
+            "price": 2.99,
+        }
+        report = listing.ListingReport(spec, "T", "")
+        honesty = [b for b in report.blockers() if b.startswith(("description:", "keyword:"))]
+        self.assertEqual(honesty, [])
+
+
 class FactDateAndReferenceTests(unittest.TestCase):
     """A ledger row must name a source and a date that is a date.
 

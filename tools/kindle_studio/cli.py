@@ -722,8 +722,28 @@ def cmd_score(args) -> int:
     )
     hai = scorecards.human_authenticity(log.rows, scores, project)
     licence_ok = bool((project / "LICENCES.md").exists())
+    # Only the honesty blockers block publication here. An empty keyword slot or
+    # a missing description slot is unfinished work, which preflight reports;
+    # a description claiming the book is clinically proven is a false statement.
+    listing_blockers: list[str] = []
+    listing_path = project / "listing.json"
+    if listing_path.exists():
+        meta_title = str(book.get("book", {}).get("title", ""))
+        meta_subtitle = str(book.get("book", {}).get("subtitle", ""))
+        listing_blockers = [
+            item
+            for item in listing.ListingReport(
+                _load_json(listing_path), meta_title, meta_subtitle
+            ).blockers()
+            if item.startswith(("description:", "keyword:"))
+        ]
     verdict, blockers = scorecards.gate(
-        bqi, hai, package_report, licence_ok, scorecards.unevidenced(project, scores)
+        bqi,
+        hai,
+        package_report,
+        licence_ok,
+        scorecards.unevidenced(project, scores),
+        listing_blockers,
     )
 
     print(scorecards.render(bqi))

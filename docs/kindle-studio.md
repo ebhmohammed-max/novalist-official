@@ -811,7 +811,7 @@ ways; it cannot supply them.
 | Problem | Effect |
 | --- | --- |
 | A description slot is empty | **blocks**, and the slot is named |
-| A banned claim (`bestseller`, `guaranteed`, `cure`, a timed guarantee, free in exchange for reviews) | **blocks**, reported once, not once per variant |
+| A banned claim (`bestseller`/`bestselling`, `guaranteed`, `cure` or `heals`, `clinically proven`, `doctors recommend`, `award-winning`, manufactured scarcity, a fixed-time result, free in exchange for reviews) | **blocks**, reported once, not once per variant |
 | Fewer than seven keywords | **blocks**, because an empty slot is reach given away |
 | A keyword using `kindle`, `amazon`, `bestseller`, `free` or `new` | **blocks**: KDP forbids these in metadata |
 | A keyword repeating only title words | advises |
@@ -830,6 +830,26 @@ blockers, so the three commands cannot disagree about the same file.
 Two distinctions are deliberate. An **empty slot** blocks the listing but is
 advisory in the pre-flight — an author may publish with six keywords, and the
 pre-flight should not pretend otherwise. A **dishonest claim** blocks in both.
+
+The claim list used to be eleven bare words, and it passed most of what a
+self-published health or business book actually says. `Clinically proven`,
+`doctors recommend`, `award-winning`, `bestselling`, `only 12 copies left` and
+`lose 10 pounds in two weeks` were all accepted without comment. They are
+caught now, and the report names the phrase in your text rather than the list
+entry — it used to echo the entry, so "doctors recommend this" came back as
+containing the word 'cure'.
+
+The cost of a longer list is false positives, so the patterns are written for
+precision. `Dinner in 20 minutes` is an honest claim about a recipe; a fixed-time
+rule only fires when a result verb is attached to a person's outcome, as in
+`fix your sleep in 7 days`. `Trusted by 12,000 home cooks` is measurable and
+passes; `clinically proven` is not and does not. A test asserts both directions.
+
+**The publish gate reads this.** It did not. `score` would call a book PUBLISH
+READY with a description claiming clinical proof, because the gate only ever
+looked at the book's interior. It now takes the listing's honesty blockers —
+banned claims and forbidden keyword words — while leaving empty slots to
+`preflight`, so an unfinished listing does not masquerade as a dishonest one.
 
 ### What this cannot tell you
 

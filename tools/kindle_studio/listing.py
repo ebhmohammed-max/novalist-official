@@ -19,18 +19,87 @@ ROYALTY_BAND = (2.99, 9.99)
 ROYALTY_CHECKED = "2026-12-07"
 DELIVERY_FEE_PER_MB = 0.15  # US marketplace, 70% plan
 
+# Claims that are unearned, unverifiable, or a health/income promise. Each is a
+# short phrase rather than a bare word, so "proven" does not fire on "a proven
+# recipe" while "clinically proven" does. The old list missed the claims authors
+# actually write: "clinically proven", "doctors recommend", "award-winning" and
+# "limited copies left" all passed it.
 BANNED_CLAIMS = (
     "bestseller",
+    "bestselling",
+    "best-selling",
+    "best selling",
     "#1",
+    "no. 1",
+    "number one",
     "guaranteed",
     "guarantee",
     "proven to make",
+    "clinically proven",
+    "scientifically proven",
+    "medically proven",
+    "proven to cure",
+    "doctors recommend",
+    "recommended by doctors",
+    "expert approved",
+    "award-winning",
+    "award winning",
     "six figures",
     "passive income",
     "get rich",
+    "lose weight fast",
     "cure",
     "miracle",
     "secret method",
+    "the secret doctors",
+    "doctors don't want you to know",
+    "limited copies",
+    "only a few copies left",
+    "while stocks last",
+    "act now",
+    "100% risk free",
+    "risk-free",
+    "no-risk",
+)
+
+# Health and income promises phrased with numbers: "lose 10 pounds in two weeks".
+# A pattern is needed because the claim is in the shape of the sentence, not in
+# any one word.
+BANNED_PATTERNS = (
+    (
+        re.compile(
+            r"\b(lose|drop|shed|burn)\s+\d+\s*(pounds?|lbs?|kilos?|kg|stone|inches)\b",
+            re.IGNORECASE,
+        ),
+        "promises a specific amount of weight loss",
+    ),
+    (
+        # A result verb plus a deadline. Bare "in 20 minutes" is an honest claim
+        # about a recipe; "fix your sleep in 7 days" is a promise about a person.
+        re.compile(
+            r"\b(lose|drop|shed|burn|fix|solve|transform|master|learn|grow|earn|"
+            r"double|triple|boost|eliminate|cure|reverse)\b[^.]{0,60}?"
+            r"\bin\s+\d+\s*(days?|weeks?|hours?)\b",
+            re.IGNORECASE,
+        ),
+        "promises a result in a fixed time",
+    ),
+    (
+        re.compile(r"\b\d+\s+cop(?:y|ies)\s+(left|remaining)\b", re.IGNORECASE),
+        "uses manufactured scarcity, which KDP treats as a misleading claim",
+    ),
+    (
+        re.compile(r"\b(cop(?:y|ies)|stock)\s+(left|remaining)\b", re.IGNORECASE),
+        "uses manufactured scarcity, which KDP treats as a misleading claim",
+    ),
+    (
+        re.compile(r"\b(earn|make|generate)\s+(\$|usd|£)?\s*\d[\d,]*", re.IGNORECASE),
+        "promises a specific income",
+    ),
+    (
+        re.compile(r"\bcures?\b|\bheals?\b|\breverses?\b", re.IGNORECASE),
+        "claims a medical outcome",
+    ),
 )
 
 
@@ -134,12 +203,44 @@ def _plain(html: str) -> str:
 
 
 def audit_text(text: str) -> list[str]:
-    """Flag claims KDP's metadata rules and consumer-protection law punish."""
-    problems: list[str] = []
+    """Flag claims KDP's metadata rules and consumer-protection law punish.
+
+    Each problem names the phrase that caused it. The report used to echo the
+    list entry instead, which is why a description containing "doctors
+    recommend" was reported as containing 'cure'.
+    """
+    found: list[tuple[int, int, str]] = []
+
+    def record(start: int, end: int, message: str) -> None:
+        """Keep the first span, and skip anything already inside one.
+
+        Spans overlap: "12 copies left" contains "copies left", and
+        "guaranteed" contains "guarantee". Reporting both teaches the author
+        nothing and makes the count look worse than the text is.
+        """
+        if any(start >= a and end <= b for a, b, _ in found):
+            return
+        found.append((start, end, message))
+
     lower = text.lower()
-    for claim in BANNED_CLAIMS:
-        if claim in lower:
-            problems.append(f"contains the unearned or unverifiable claim '{claim}'")
+    for phrase in sorted(BANNED_CLAIMS, key=len, reverse=True):
+        cursor = 0
+        while True:
+            at = lower.find(phrase, cursor)
+            if at < 0:
+                break
+            record(
+                at,
+                at + len(phrase),
+                f"contains the unearned or unverifiable claim '{text[at:at + len(phrase)]}'",
+            )
+            cursor = at + len(phrase)
+
+    for pattern, explanation in BANNED_PATTERNS:
+        for match in pattern.finditer(text):
+            record(match.start(), match.end(), f"{explanation}: '{match.group(0)}'")
+
+    problems = [message for _start, _end, message in sorted(found)]
     if re.search(r"\b\d+\s*(day|week)\s*guarantee", lower):
         problems.append("promises a timed guarantee")
     if "free" in lower and "review" in lower:

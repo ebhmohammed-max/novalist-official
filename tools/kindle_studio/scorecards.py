@@ -414,6 +414,7 @@ def gate(
     package_report,
     licence_ok: bool,
     gaps: list[tuple[str, str]] | None = None,
+    listing_blockers: list[str] | None = None,
 ) -> tuple[str, list[str]]:
     """Publish-readiness decision. Returns verdict and blocking reasons.
 
@@ -421,8 +422,14 @@ def gate(
     rather than merely scoring low: a claim with no evidence behind it is the
     failure mode this toolkit exists to catch, and "the author ticked a box"
     is not a publishable answer to whether the book keeps its promise.
+
+    `listing_blockers` is what `listing` already refuses. A description that
+    claims the book is clinically proven is a dishonest pass even when every
+    page of the book is sound, and this gate is the one called "publish ready".
     """
     blockers: list[str] = []
+    for item in listing_blockers or []:
+        blockers.append(f"listing: {item}")
     for flag, message in gaps or []:
         blockers.append(f"scorecard claims {flag} but {message}")
     if bqi.total < 90:
