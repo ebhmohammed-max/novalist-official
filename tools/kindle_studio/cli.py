@@ -205,6 +205,10 @@ def _render_cover(project: Path, write: bool):
     return covers, primary
 
 
+def _image_names(project: Path) -> set[str]:
+    return set(_images(project))
+
+
 def _images(project: Path) -> dict[str, bytes]:
     folder = project / "images"
     if not folder.exists():
@@ -618,6 +622,15 @@ def cmd_build(args) -> int:
         validate.format_report(report, "Package validation"), encoding="utf-8"
     )
     print(f"{result.chapters} chapters, {result.words:,} words, {result.images} images")
+    # A referenced image that resolves to nothing is dropped from the book. The
+    # package can still be structurally perfect, so this has to be checked here.
+    dropped = [w for w in result.warnings if "was not found in images/" in w]
+    if dropped:
+        print(
+            f"\nFAIL: {len(dropped)} image reference(s) point at no file. The book was "
+            "built without them. Fix the path, or add the file to images/ and build again."
+        )
+        return 1
     return 0 if report.ok else 1
 
 
@@ -631,7 +644,9 @@ def cmd_check(args) -> int:
     document = _document(project)
     figure_specs = _figure_assets(project)
     _covers, cover_png = _render_cover(project, write=False)
-    report = validate.check_source(book, document, figure_specs, cover_png)
+    report = validate.check_source(
+        book, document, figure_specs, cover_png, _image_names(project)
+    )
     print(validate.format_report(report, "Manuscript checks"))
     return 0 if report.ok else 1
 
@@ -711,7 +726,11 @@ def cmd_preflight(args) -> int:
 
     # 2. Manuscript and package.
     source_report = validate.check_source(
-        book, document, _figure_assets(project), _render_cover(project, write=False)[1]
+        book,
+        document,
+        _figure_assets(project),
+        _render_cover(project, write=False)[1],
+        _image_names(project),
     )
     result.add(
         "Manuscript structure",
@@ -892,7 +911,9 @@ def cmd_report(args) -> int:
         if built.exists()
         else _absent_package_report()
     )
-    source_report = validate.check_source(book, document, _figure_assets(project), cover_png)
+    source_report = validate.check_source(
+        book, document, _figure_assets(project), cover_png, _image_names(project)
+    )
     log = _load_provenance(project)
     prose_report = prose.analyse(document)
     fact_ledger = _load_ledger(project, document)
@@ -1037,6 +1058,24 @@ def _demo_blueprint() -> dict:
     }
 
 
+def _demo_photo() -> bytes:
+    """A plain, clearly synthetic image so `demo` exercises the images folder.
+
+    It is not art and it is not a photograph: a solid card with a drawn border,
+    made by the same canvas the figures use. Its only job is to be a real file
+    that a real `![alt](images/...)` reference resolves to, so the one part of
+    the pipeline a demo used to skip is now covered.
+    """
+    from tools.kindle_studio.raster import Canvas
+
+    canvas = Canvas(900, 600, background=(246, 241, 232))
+    for inset in (60, 68):
+        canvas.rect(inset, inset, 780 - 2 * (inset - 60), 480 - 2 * (inset - 60), (52, 74, 60))
+    canvas.rect(76, 76, 748, 448, (246, 241, 232))
+    canvas.rect(110, 300, 680, 4, (52, 74, 60))
+    return canvas.to_png()
+
+
 def _demo_niche() -> dict:
     """A small, honest dossier: claims, labels, sources, and a concept card."""
     def claim(text: str, label: str, source: str = "", date: str = "") -> dict:
@@ -1101,6 +1140,8 @@ def cmd_demo(args) -> int:
     (target / "cover").mkdir(exist_ok=True)
 
     shutil.copy(source / "manuscript.md", target / "manuscript.md")
+    (target / "images").mkdir(exist_ok=True)
+    (target / "images" / "note-card.png").write_bytes(_demo_photo())
     shutil.copy(source / "figures.json", target / "figures" / "specs.json")
     shutil.copy(source / "cover.json", target / "cover" / "concepts.json")
     # A demo niche dossier, so the research half of the pipeline can be run in

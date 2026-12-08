@@ -60,6 +60,10 @@ One line after each meal. Not a journal, not a rating. What changed.
 
 [[figure: f-callout]]
 
+The note card sits by the hob, not in a drawer. If it is out of sight it is out of the method.
+
+![A card on a counter with one line written on it](images/note-card.png)
+
 [[note: The note is what turns a night of cooking into a method you own.]]
 
 After a month the notes stop being about food and start being about you: when you rush, what you reach for, which shortcut works.

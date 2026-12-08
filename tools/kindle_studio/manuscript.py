@@ -77,6 +77,10 @@ class Chapter:
         return [b for b in self.blocks if isinstance(b, FigureRef)]
 
     @property
+    def images(self) -> list[ImageRef]:
+        return [b for b in self.blocks if isinstance(b, ImageRef)]
+
+    @property
     def word_count(self) -> int:
         total = 0
         for block in self.blocks:

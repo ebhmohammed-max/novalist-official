@@ -178,8 +178,20 @@ def check_package(path: Path) -> Report:
     return report
 
 
-def check_source(book: dict, document, figure_specs: list[dict], cover_png: bytes | None) -> Report:
-    """Pre-build checks on the author's own material."""
+def check_source(
+    book: dict,
+    document,
+    figure_specs: list[dict],
+    cover_png: bytes | None,
+    image_names: set[str] | None = None,
+) -> Report:
+    """Pre-build checks on the author's own material.
+
+    `image_names` is what is actually in the project's images folder. Pass it
+    and an `![](...)` reference that resolves to nothing becomes an error: the
+    EPUB renderer drops such a reference, so without this the book would ship
+    missing a photograph and every gate would still say pass.
+    """
     report = Report()
     meta = book.get("book") or {}
     for key in ("title", "author", "book_code"):
@@ -229,6 +241,26 @@ def check_source(book: dict, document, figure_specs: list[dict], cover_png: byte
             f"{chapters_with_figures} of {len(body)} chapters carry a figure; aim for at "
             "least one purposeful visual per chapter",
         )
+    if image_names is not None:
+        declared = {}
+        for chapter in document.chapters:
+            for ref in chapter.images:
+                key = ref.path.replace("\\", "/").rsplit("/", 1)[-1].strip()
+                declared.setdefault(key, ref)
+                if not ref.alt.strip():
+                    report.error(
+                        "image.alt",
+                        f"'{ref.path}' has empty alt text; a screen reader user learns nothing",
+                    )
+                if key not in image_names:
+                    report.error(
+                        "image.unresolved",
+                        f"'{ref.path}' refers to nothing in images/; the photo would be "
+                        "left out of the book",
+                    )
+        for name in sorted(image_names - set(declared)):
+            report.warning("image.unused", f"images/{name} is never referenced in the manuscript")
+
     for spec in figure_specs:
         alt = str(spec.get("alt", "")).strip()
         if len(alt) < 20:

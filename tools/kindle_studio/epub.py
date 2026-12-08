@@ -78,6 +78,17 @@ class BuildResult:
     warnings: list[str] = field(default_factory=list)
 
 
+def _image_key(reference: str) -> str:
+    """Reduce a manuscript image path to the key the images folder uses.
+
+    The manuscript says `images/kettle.png` because that is true of a file on
+    disk next to it; the folder of assets is keyed by bare filename. Both forms
+    have to land on the same key or the author's photograph is silently dropped,
+    which is exactly what used to happen.
+    """
+    return reference.replace("\\", "/").rsplit("/", 1)[-1].strip()
+
+
 class _Renderer:
     """Turn manuscript blocks into XHTML fragments."""
 
@@ -86,6 +97,7 @@ class _Renderer:
         self.images = images
         self.warn = warn
         self.used_figures: list[str] = []
+        self.used_images: list[str] = []
 
     def __call__(self, blocks: list) -> str:
         out: list[str] = []
@@ -155,10 +167,12 @@ class _Renderer:
         )
 
     def _image(self, ref: ImageRef) -> str:
-        filename = self.images.get(ref.path)
+        key = _image_key(ref.path)
+        filename = self.images.get(key)
         if filename is None:
-            self.warn(f"image '{ref.path}' is referenced but was not found")
+            self.warn(f"image '{ref.path}' is referenced but was not found in images/")
             return ""
+        self.used_images.append(key)
         return (
             f'<figure><img src="../images/{_esc(filename)}" '
             f'alt="{_esc(ref.alt)}"/></figure>'
@@ -222,7 +236,12 @@ def build(
         name = f"asset-{order:02d}{suffix}"
         while name in reserved:
             name = f"asset-{order:02d}b{suffix}"
-        image_files[source] = name
+        image_files[_image_key(source)] = name
+    # An image in the folder the manuscript never mentions is not an error, but
+    # the author should know it cost them bytes and delivered nothing.
+    declared = {_image_key(ref.path) for c in document.chapters for ref in c.images}
+    for name in sorted(set(image_files) - declared):
+        warnings.append(f"image '{name}' is in images/ but the manuscript never uses it")
 
     renderer = _Renderer(figure_map, image_files, warnings.append)
     front_html = [matter.chapter_html(ch, renderer) for ch in document.front]

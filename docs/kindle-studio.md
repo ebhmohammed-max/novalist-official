@@ -174,6 +174,35 @@ Rules the parser enforces rather than guessing:
 - A table needs a `---` separator row and the same number of cells in every row.
 - `[[toc]]` is refused; the toolkit builds the table of contents itself.
 
+### Your own photographs and art
+
+Put a file in `images/` and point at it from any chapter:
+
+```markdown
+![A card on a counter with one line written on it](images/note-card.png)
+```
+
+The path may be written `images/note-card.png` or just `note-card.png`; both
+resolve to the file. Assets are renamed on the way into the EPUB, so the
+filename the reader downloads is not yours: keep the original in `images/`.
+
+The alt text is not optional. It is what a screen reader says, and an empty
+`![...]()` is an error, not a decoration.
+
+Two things are checked before the book ships, and both changed after a bug
+found in testing: a photo the text refers to and `images/` does not contain used
+to be dropped from the EPUB while the build printed `PASS`. It no longer can:
+
+| Problem | `check`, `score` and `preflight` | `build` |
+| --- | --- | --- |
+| `![alt](images/x.png)` with no such file | error `image.unresolved` | exits 1, names the reference |
+| empty alt text | error `image.alt` | — |
+| a file in `images/` nothing mentions | warning `image.unused` | warning |
+
+The build still writes the EPUB when it exits 1, because you may want to inspect
+what it produced. Do not upload it: the exit code means a photograph is missing
+from the book.
+
 ### figures/specs.json
 
 ```json
@@ -332,10 +361,13 @@ python3 tools/kindle_studio/cli.py demo --project demo/
 ```
 
 `demo` writes a small complete project — a 422-word illustrated guide, figure
-specs, three cover concepts, a full provenance log, a passing scorecard and a
-`LICENCES.md` — so you can run `figures`, `cover`, `build`, `prose`, `score` and
-`report` in order and see every artefact before you commit your own manuscript.
-Delete the folder when you are done with it.
+specs, three cover concepts, a full provenance log, a passing scorecard, a
+`LICENCES.md` and one image in `images/` referenced from the text — so you can
+run `figures`, `cover`, `build`, `prose`, `score` and `report` in order and see
+every artefact before you commit your own manuscript. That image is a plain
+drawn card, not a photograph and not art: its job is to exercise the one part of
+the pipeline a demo used to skip entirely. Delete the folder when you are done
+with it.
 
 ---
 

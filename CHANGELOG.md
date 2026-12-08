@@ -23,6 +23,7 @@ could encounter in a previously released version.
 
 ### Added
 
+- **Kindle Author Studio image references** — `![alt](images/photo.png)` in the manuscript now reaches the EPUB. It previously resolved to nothing, so the photo was silently dropped while the build still reported success. A reference with no matching file is now an error in `check`, `score` and `preflight`, makes `build` exit non-zero, and an empty alt text is an error rather than a decoration.
 - **Kindle Author Studio accent support** — the toolkit typeface composes accented Latin letters from a base glyph and a mark, so Spanish, French, Portuguese, German and Polish titles and covers set correctly instead of rendering missing-glyph boxes. Scripts it cannot draw are reported by name rather than drawn wrong.
 - **Kindle Author Studio pre-flight** — `preflight` runs every gate in order against a dated KDP policy snapshot and prints one verdict. A snapshot older than 120 days fails rather than warns, because a compliance check against stale rules is worse than none.
 - **Kindle Author Studio deliverable set** — `handoff` assembles the twelve numbered deliverables into `handoff/` with an index that marks each one ready, draft, template or missing, and refuses to invent a document for a gap.

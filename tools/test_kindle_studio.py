@@ -537,6 +537,61 @@ class EpubTests(unittest.TestCase):
                 chapter = archive.read("OEBPS/text/c001.xhtml").decode()
             self.assertIn('src="../images/fig-1.png"', chapter)
 
+    def test_authored_image_marked_images_is_found_and_embedded(self):
+        """The documented form `![alt](images/x.png)` must reach the EPUB.
+
+        The images folder is keyed by bare filename, so the manuscript's path
+        had to be reduced to one; before, the reference matched nothing, the
+        photo was dropped, and the build still reported success.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            document = manuscript.parse(
+                "# One\nBody prose long enough to be a paragraph of text.\n"
+                "![Copper kettle on a stove](images/kettle.png)\n"
+            )
+            meta = matter.BookMeta(title="T", author="A", book_code="X")
+            png = Canvas(40, 30, background=(10, 90, 120), scale=1).to_png()
+            out = Path(tmp) / "x.epub"
+            result = epub.build(document, meta, None, [], {"kettle.png": png}, out)
+            self.assertEqual(result.images, 1)
+            self.assertEqual([], [w for w in result.warnings if "not found" in w])
+            with zipfile.ZipFile(out) as archive:
+                chapter = archive.read("OEBPS/text/c000.xhtml").decode()
+                # Assets are renamed on the way in; what matters is that the
+                # chapter points at one that exists, carrying the author's alt.
+                self.assertIn('src="../images/asset-00.png"', chapter)
+                self.assertIn('alt="Copper kettle on a stove"', chapter)
+                names = set(archive.namelist())
+            self.assertIn("OEBPS/images/asset-00.png", names)
+            self.assertEqual(1, len([n for n in names if "asset-" in n]))
+
+    def test_an_image_path_may_be_given_as_a_bare_filename(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            document = manuscript.parse("# One\nProse paragraph here.\n![A pot](kettle.png)\n")
+            meta = matter.BookMeta(title="T", author="A", book_code="X")
+            png = Canvas(40, 30, scale=1).to_png()
+            result = epub.build(document, meta, None, [], {"kettle.png": png}, Path(tmp) / "x.epub")
+            self.assertEqual([], [w for w in result.warnings if "not found" in w])
+
+    def test_a_missing_authored_image_is_reported(self):
+        """A photo the author referenced and did not put in images/ must be named."""
+        with tempfile.TemporaryDirectory() as tmp:
+            document = manuscript.parse("# One\nProse paragraph here.\n![A pot](images/absent.png)\n")
+            meta = matter.BookMeta(title="T", author="A", book_code="X")
+            result = epub.build(document, meta, None, [], {}, Path(tmp) / "x.epub")
+            self.assertTrue(
+                any("absent.png" in w and "not found" in w for w in result.warnings),
+                result.warnings,
+            )
+
+    def test_an_image_in_the_folder_the_manuscript_ignores_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            document = manuscript.parse("# One\nProse paragraph here.\n")
+            meta = matter.BookMeta(title="T", author="A", book_code="X")
+            png = Canvas(20, 20, scale=1).to_png()
+            result = epub.build(document, meta, None, [], {"spare.png": png}, Path(tmp) / "x.epub")
+            self.assertTrue(any("spare.png" in w and "never uses it" in w for w in result.warnings))
+
     def test_cover_metadata_is_present(self):
         with tempfile.TemporaryDirectory() as tmp:
             _result, out = self.build(Path(tmp))
@@ -567,6 +622,47 @@ class EpubTests(unittest.TestCase):
 
 
 # ── validator ───────────────────────────────────────────────────────────────
+
+
+class ImageReferenceTests(unittest.TestCase):
+    """The manuscript's image paths must resolve, and a broken one must not pass.
+
+    This covers the gate rather than the renderer: a photo the author referenced
+    and did not supply leaves the book with a hole, and a structural EPUB
+    validator cannot see the hole, because a document that never mentioned the
+    image is a perfectly valid document.
+    """
+
+    BOOK = {"book": {"title": "T", "author": "A", "book_code": "X"}}
+
+    def test_resolved_reference_passes(self):
+        document = manuscript.parse("# One\nProse.\n![A kettle](images/kettle.png)\n")
+        report = validate.check_source(self.BOOK, document, [], None, {"kettle.png"})
+        self.assertFalse([f for f in report.errors if f.code == "image.unresolved"])
+
+    def test_a_dropped_photo_fails_the_source_check(self):
+        document = manuscript.parse("# One\nProse.\n![A kettle](images/kettle.png)\n")
+        report = validate.check_source(self.BOOK, document, [], None, set())
+        codes = [f.code for f in report.errors]
+        self.assertIn("image.unresolved", codes)
+
+    def test_an_empty_alt_is_an_error(self):
+        document = manuscript.parse("# One\nProse.\n![](images/kettle.png)\n")
+        report = validate.check_source(self.BOOK, document, [], None, {"kettle.png"})
+        self.assertIn("image.alt", [f.code for f in report.errors])
+
+    def test_an_unused_photo_is_a_warning_not_an_error(self):
+        document = manuscript.parse("# One\nProse.\n")
+        report = validate.check_source(self.BOOK, document, [], None, {"spare.png"})
+        self.assertIn("image.unused", [f.code for f in report.warnings])
+        self.assertFalse([f for f in report.errors if f.code.startswith("image.")])
+
+    def test_without_the_folder_argument_the_check_stays_silent(self):
+        """check_source is called on documents with no folder in some tests;
+        omitting the argument must not invent errors."""
+        document = manuscript.parse("# One\nProse.\n![x](images/gone.png)\n")
+        report = validate.check_source(self.BOOK, document, [], None)
+        self.assertFalse([f.code for f in report.errors if f.code.startswith("image.")])
 
 
 class ValidatorTests(unittest.TestCase):
@@ -1827,6 +1923,63 @@ class ListingTests(unittest.TestCase):
 
 
 # ── end-to-end ──────────────────────────────────────────────────────────────
+
+
+class ImageBuildGateTests(unittest.TestCase):
+    """`build` must exit non-zero when it had to leave a photo out."""
+
+    def make_project(self, root: Path) -> Path:
+        project = root / "book"
+        for sub in ("figures", "cover", "images"):
+            (project / sub).mkdir(parents=True)
+        (project / "book.json").write_text(
+            json.dumps(
+                {
+                    "book": {"title": "T", "author": "A", "book_code": "X", "language": "en"},
+                    "disclosure": {"ai_text": "No", "ai_images": "No", "ai_translation": "No"},
+                }
+            )
+        )
+        (project / "figures" / "specs.json").write_text(json.dumps({"figures": []}))
+        (project / "cover" / "concepts.json").write_text(
+            json.dumps(
+                {
+                    "concepts": [
+                        {
+                            "concept": "a",
+                            "layout": "bar",
+                            "palette": "midnight",
+                            "title_lines": ["T"],
+                            "subtitle": "S",
+                            "author": "A",
+                            "kicker": "",
+                        }
+                    ],
+                    "chosen": "",
+                }
+            )
+        )
+        (project / "manuscript.md").write_text(
+            "# One\nProse paragraph, long enough to be prose.\n"
+            "![A kettle on a stove](images/kettle.png)\n"
+        )
+        return project
+
+    def test_build_fails_when_a_referenced_photo_is_absent(self):
+        from tools.kindle_studio import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self.make_project(Path(tmp))
+            self.assertEqual(cli.main(["build", "--project", str(project)]), 1)
+
+    def test_build_passes_once_the_photo_is_there(self):
+        from tools.kindle_studio import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self.make_project(Path(tmp))
+            png = Canvas(60, 40, background=(90, 60, 30), scale=1).to_png()
+            (project / "images" / "kettle.png").write_bytes(png)
+            self.assertEqual(cli.main(["build", "--project", str(project)]), 0)
 
 
 class EndToEndTests(unittest.TestCase):
