@@ -881,7 +881,15 @@ class ProvenanceTests(unittest.TestCase):
             provenance.write_template(path, chapters=3, figures=["f1", "f2"])
             log = provenance.load(path)
             self.assertEqual(len(log.rows), 6)
-            self.assertEqual(log.errors, [])
+            # The template asks; it does not answer. An earlier version filled
+            # in "author", "ai-assisted: editing suggestions" and a disclosure
+            # decision for every chapter, so the cheapest way to a passing log
+            # was to leave the toolkit's own words in place.
+            row = log.rows[0]
+            self.assertEqual("", row.created_by)
+            self.assertEqual("", row.ai_involvement)
+            self.assertEqual("", row.disclosure_decision)
+            self.assertTrue(log.errors)
 
 
 # ── scorecards and gate ─────────────────────────────────────────────────────
@@ -1924,6 +1932,155 @@ class ListingTests(unittest.TestCase):
 
 
 # ── end-to-end ──────────────────────────────────────────────────────────────
+
+
+class PlaceholderTests(unittest.TestCase):
+    """Unfilled text must not reach a reader, and must not earn points either."""
+
+    BOOK = {"book": {"title": "T", "author": "A", "book_code": "X"},
+            "disclosure": {"ai_text": "No", "ai_images": "No", "ai_translation": "No"}}
+
+    def codes(self, body: str) -> list[str]:
+        document = manuscript.parse("# One\n" + body + "\n")
+        report = validate.check_source(self.BOOK, document, [], None)
+        return [f.code for f in report.errors]
+
+    def test_a_bracketed_title_is_an_error(self):
+        self.assertIn("content.placeholder", self.codes("Prose here, long enough to read.\n[title]"))
+
+    def test_a_template_field_is_an_error(self):
+        self.assertIn("content.placeholder", self.codes("Prose here.\n{{book title}}"))
+
+    def test_lorem_ipsum_is_an_error(self):
+        self.assertIn("content.placeholder", self.codes("Lorem ipsum dolor sit amet."))
+
+    def test_tbd_and_todo_are_errors(self):
+        self.assertIn("content.placeholder", self.codes("Prose here.\nTBD"))
+        self.assertIn("content.placeholder", self.codes("Prose here.\nTODO: write this"))
+
+    def test_a_placeholder_in_a_chapter_heading_is_an_error(self):
+        document = manuscript.parse("# [title]\nProse in the chapter, long enough.\n")
+        report = validate.check_source(self.BOOK, document, [], None)
+        self.assertIn("content.placeholder", [f.code for f in report.errors])
+
+    def test_ordinary_brackets_are_not_flagged(self):
+        self.assertNotIn("content.placeholder", self.codes("The word was odd [sic], he wrote."))
+
+    def test_a_placeholder_blocks_the_score(self):
+        document = manuscript.parse("# One\nProse here.\n[title]\n")
+        report = validate.check_source(self.BOOK, document, [], None)
+        self.assertFalse(report.ok)
+
+
+class FirstHandMaterialTests(unittest.TestCase):
+    """First-hand material must come from the log, not from a ticked box."""
+
+    def row(self, component="chapter 1", how="written from my own notes", evidence="drafts/x.md"):
+        return provenance.Row(component, "author", how, "2026-12-01", evidence, "none", "No disclosure")
+
+    def test_a_ticked_box_alone_earns_nothing(self):
+        card = scorecards.human_authenticity([self.row()], {"original_assets": 5})
+        criterion = next(c for c in card.criteria if c.name == "First-hand material")
+        self.assertEqual(0, criterion.points)
+
+    def test_prose_authorship_is_not_first_hand_material(self):
+        rows = [self.row(how="written by hand from my own notes and recorded voice")]
+        count, _names = scorecards.original_assets_in(rows)
+        self.assertEqual(0, count)
+
+    def test_a_real_measurement_counts_and_is_named(self):
+        rows = [self.row(how="I timed three washes and kept the log", evidence="timings.csv")]
+        count, names = scorecards.original_assets_in(rows)
+        self.assertEqual(1, count)
+        self.assertEqual(["chapter 1"], names)
+
+    def test_evidence_is_required_even_for_a_real_measurement(self):
+        rows = [self.row(how="I timed three washes", evidence="")]
+        self.assertEqual(0, scorecards.original_assets_in(rows)[0])
+
+    def test_a_non_author_component_is_not_first_hand_material(self):
+        row = provenance.Row("cover", "deterministic tool", "measured the ink", "2026-12-01",
+                             "cover/x.png", "none", "No disclosure")
+        self.assertEqual(0, scorecards.original_assets_in([row])[0])
+
+    def test_the_count_is_capped_at_five(self):
+        rows = [self.row(f"chapter {n}", "I measured and timed it", f"d{n}.csv") for n in range(9)]
+        self.assertEqual(5, scorecards.original_assets_in(rows)[0])
+
+    def test_the_book_quality_card_also_reads_the_log(self):
+        document = manuscript.parse("# One\nProse.\n")
+        report = validate.Report()
+        card = scorecards.book_quality(
+            document, report, [], None, {"original_assets": 5}, None, None, [self.row()]
+        )
+        criterion = next(c for c in card.criteria if c.name.startswith("Originality"))
+        self.assertEqual(0, criterion.points)
+
+
+class ProvenanceTemplateTests(unittest.TestCase):
+    def test_the_template_leaves_every_answer_blank(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "p.csv"
+            provenance.write_template(path, chapters=2, figures=["f1"])
+            log = provenance.load(path)
+            for row in log.rows:
+                self.assertEqual("", row.created_by)
+                self.assertEqual("", row.ai_involvement)
+                self.assertEqual("", row.disclosure_decision)
+                self.assertEqual("", row.how)
+
+    def test_a_blank_template_is_reported_as_unanswered_not_clean(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "p.csv"
+            provenance.write_template(path, chapters=2, figures=["f1"])
+            log = provenance.load(path)
+            self.assertTrue(log.errors)
+            self.assertTrue(any("created_by" in e for e in log.errors))
+
+
+class PaletteMessageTests(unittest.TestCase):
+    """A palette typo must name the right list, because the two lists differ."""
+
+    SPEC = {
+        "id": "f1",
+        "kind": "steps",
+        "title": "Stage",
+        "alt": "A four stage sequence of the method from first step to last.",
+        "items": [{"title": "A", "body": "do this"}, {"title": "B", "body": "then this"}],
+    }
+
+    def test_a_cover_palette_used_on_a_figure_says_so(self):
+        with self.assertRaises(figures.FigureError) as caught:
+            figures.render(dict(self.SPEC, palette="midnight"))
+        message = str(caught.exception)
+        self.assertIn("cover palette", message)
+        self.assertIn("slate", message)
+
+    def test_an_unknown_figure_palette_lists_the_valid_ones(self):
+        with self.assertRaises(figures.FigureError) as caught:
+            figures.render(dict(self.SPEC, palette="bogus"))
+        self.assertIn("slate", str(caught.exception))
+
+    def test_a_figure_palette_used_on_a_cover_says_so(self):
+        spec = {"concept": "a", "layout": "bar", "palette": "slate",
+                "title_lines": ["T"], "author": "A"}
+        with self.assertRaises(cover.CoverError) as caught:
+            cover.prepare([spec])
+        message = str(caught.exception)
+        self.assertIn("figure palette", message)
+        self.assertIn("midnight", message)
+
+
+class MetricUnitTests(unittest.TestCase):
+    def test_common_abbreviations_are_checkable_claims(self):
+        for body, expected in (
+            ("It takes 18 min to wash the pan.", "18 min"),
+            ("Wait 2 hrs.", "2 hrs"),
+            ("Rest 30 secs.", "30 secs"),
+        ):
+            claims = facts.claims_in(manuscript.parse("# One\n" + body + "\n"))
+            texts = [c.text for c in claims]
+            self.assertIn(expected, texts, body)
 
 
 class ListingReportTests(unittest.TestCase):

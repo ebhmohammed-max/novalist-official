@@ -101,7 +101,17 @@ def _spec_from(name: str, data: dict) -> _Spec:
         raise CoverError(f"{name}: layout must be one of {', '.join(LAYOUTS)}")
     palette = data.get("palette")
     if palette not in COVER_PALETTES:
-        raise CoverError(f"{name}: unknown palette {palette!r}")
+        from .figures import PALETTES as FIGURE_PALETTES
+
+        hint = ""
+        if palette in FIGURE_PALETTES:
+            hint = f"; {palette!r} is a figure palette, and covers have their own. "
+        else:
+            hint = "; "
+        raise CoverError(
+            f"{name}: unknown palette {palette!r}{hint}"
+            f"cover palettes are {', '.join(sorted(COVER_PALETTES))}"
+        )
     lines = data.get("title_lines")
     if not isinstance(lines, list) or not 1 <= len(lines) <= 4:
         raise CoverError(f"{name}: title_lines must be a list of 1 to 4 lines")

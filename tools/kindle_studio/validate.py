@@ -178,6 +178,40 @@ def check_package(path: Path) -> Report:
     return report
 
 
+# Text that says "someone has not written this yet". A book that ships with any
+# of it is a book with a hole in it, and a hole is the one thing a structural
+# validator cannot see: every character is perfectly valid.
+PLACEHOLDER_PATTERNS = (
+    (re.compile(r"\[[a-z][a-z /_-]{1,30}\]", re.IGNORECASE), "a bracketed placeholder"),
+    (re.compile(r"\{\{\s*\w[\w ]*\}\}"), "an unfilled template field"),
+    (re.compile(r"\blorem\s+ipsum\b", re.IGNORECASE), "Lorem ipsum"),
+    (re.compile(r"\bTBD\b|\bTBC\b"), "TBD/TBC"),
+    (re.compile(r"\bTODO\b"), "TODO"),
+    (re.compile(r"\binsert (?:your|a|the)\b", re.IGNORECASE), "an instruction to insert text"),
+    (re.compile(r"\byour (?:name|title|book title) here\b", re.IGNORECASE), "a blank to fill in"),
+    (re.compile(r"\b(?:xxx+|<your name>)\b", re.IGNORECASE), "a placeholder"),
+)
+
+# Bracketed text that is ordinary prose, not a hole.
+PLACEHOLDER_ALLOWED = {
+    "[sic]", "[emphasis added]", "[translated from", "[ed.]", "[emphasis mine]",
+}
+
+
+def placeholders_in(text: str) -> list[str]:
+    """Placeholder fragments in a line of the author's text."""
+    found: list[str] = []
+    for pattern, label in PLACEHOLDER_PATTERNS:
+        for match in pattern.finditer(text):
+            fragment = match.group(0)
+            if fragment.strip().lower() in PLACEHOLDER_ALLOWED:
+                continue
+            if any(fragment.strip().lower().startswith(allowed) for allowed in PLACEHOLDER_ALLOWED):
+                continue
+            found.append(f"{label} {fragment!r}")
+    return found
+
+
 def check_source(
     book: dict,
     document,
@@ -276,6 +310,34 @@ def check_source(
             report.error("cover.ratio", f"cover is {width}x{height}, ratio {ratio:.3f}, KDP wants 1.6")
         if width < 1000:
             report.warning("cover.small", f"cover is {width} px wide; 1600 px is preferred")
+
+    # Unfilled text. Checked in headings and body alike, because a chapter
+    # titled "[title]" is the commonest way a placeholder reaches a reader.
+    seen_placeholders: dict[str, str] = {}
+    for chapter in document.chapters:
+        if chapter.title:
+            for item in placeholders_in(chapter.title):
+                seen_placeholders.setdefault(item, f"chapter heading {chapter.title!r}")
+        for block in chapter.blocks:
+            texts: list[str] = []
+            if isinstance(block, tuple):
+                kind, value = block
+                if isinstance(value, str):
+                    texts.append(value)
+                elif kind == "table" and hasattr(value, "rows"):
+                    texts.extend(" | ".join(row) for row in value.rows)
+                    texts.append(" | ".join(value.header))
+            elif hasattr(block, "text"):
+                texts.append(str(block.text))
+            for text in texts:
+                for item in placeholders_in(text):
+                    seen_placeholders.setdefault(item, f"chapter {chapter.title!r}")
+    for item, where in sorted(seen_placeholders.items()):
+        report.error(
+            "content.placeholder",
+            f"{where} still contains {item}. Unfilled text reads as an unfinished "
+            "book to a buyer and to a KDP reviewer; write it or remove it.",
+        )
 
     words = document.word_count
     if words < 8000:

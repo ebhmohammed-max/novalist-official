@@ -120,7 +120,21 @@ class _Style:
 def _style(spec: dict) -> _Style:
     name = spec.get("palette", "slate")
     if name not in PALETTES:
-        raise FigureError(f"{spec.get('id')}: unknown palette {name!r}")
+        # The cover has its own palettes, and a name from that set is the
+        # commonest mistake here. Say which list to use rather than just no.
+        from .cover import COVER_PALETTES
+
+        hint = ""
+        if name in COVER_PALETTES:
+            hint = (
+                f"; {name!r} is a cover palette, and figures have their own. "
+            )
+        else:
+            hint = "; "
+        raise FigureError(
+            f"{spec.get('id')}: unknown palette {name!r}{hint}"
+            f"figure palettes are {', '.join(sorted(PALETTES))}"
+        )
     base = PALETTES[name]
     ground = hex_rgb(spec.get("background", base["ground"]))
     return _Style(

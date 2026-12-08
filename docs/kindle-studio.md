@@ -71,6 +71,31 @@ policies change. The toolkit reports the date its royalty figures were checked
 
 ---
 
+### Unfilled text is refused
+
+A placeholder is valid text and a valid EPUB, so the structural validator cannot
+see it: a chapter titled `[title]` passed `build` and `check` with `Verdict: PASS`
+and still earned 10/10 for packaging. That is now a blocking error,
+`content.placeholder`, in headings and body text alike:
+
+| Text | Verdict |
+| --- | --- |
+| `[title]`, `[Author Name]`, `[chapter]` | error |
+| `{{book title}}` | error |
+| `Lorem ipsum`, `TBD`, `TBC`, `TODO` | error |
+| "insert your name", "your name here", `xxx` | error |
+| `[sic]`, `[emphasis added]`, `[translated from …]` | not flagged |
+
+The check runs on headings and body paragraphs, tables included.
+
+### Two vocabularies, now cross-referenced
+
+Figures and covers have separate palettes — `slate ink warm forest jade` against
+`midnight paper jade graphite cobalt` — and only `jade` is in both. Writing a
+cover palette into a figure used to fail with `unknown palette 'midnight'`, which
+did not tell you what to write instead. Both now name the list you want and say
+whether the name belongs to the other one.
+
 ## Honest scope
 
 This is what the code actually does, checked from inside this sandbox.
@@ -340,6 +365,21 @@ in a thumbnail.
 Keep your raw drafts and voice notes. They are the evidence column, and they are
 what protects you if a question ever arises. Never fabricate drafts or
 timestamps: a fabricated log is worse than no log.
+
+**The template asks; it does not answer.** `provenance --template` writes a row
+per component with the answer columns blank, and `load` reports each blank as an
+error. An earlier version pre-filled `author`, `ai-assisted: editing suggestions`
+and a no-disclosure decision on every chapter — three claims about your process
+the toolkit cannot know. The cheapest route to a passing log was to leave the
+toolkit's own words in place, which is the opposite of what the log is for.
+
+**First-hand material is counted from the log, not from a box.** `original_assets`
+in `scorecard.json` is not trusted when a log exists. A component counts only
+when it was made by the author, names evidence, and says in `how` that the author
+did work a reader could not repeat from the same sources — a test, a measurement,
+a timing, an interview, a survey, an observation, your own photograph. Writing
+your own prose is authorship, not first-hand material, and does not count. The
+scorecard names which components earned the points.
 
 ### scorecard.json
 

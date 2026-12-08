@@ -42,6 +42,50 @@ class Scorecard:
         return sorted(self.criteria, key=lambda c: c.share)[:count]
 
 
+# What counts is work the author did that a competitor cannot repeat by reading
+# the same sources. Writing your own words is authorship, not first-hand
+# material, so "my notes" and "recorded" deliberately do not appear here.
+ORIGINAL_ASSET_MARKERS = (
+    "test", "tested", "testing", "experiment", "measured", "measurement",
+    "timed", "counted", "interview", "interviewed", "survey", "questionnaire",
+    "photograph", "photographed", "sketch", "observation", "observed",
+    "fieldwork", "dataset", "data set", "diary study", "pilot",
+)
+
+
+def original_assets_in(rows) -> tuple[int, list[str]]:
+    """First-hand material as the provenance log actually records it.
+
+    The scorecard used to take this from a `scorecard.json` box while claiming
+    it was "documented in the provenance log". A box can be ticked by someone
+    who has done nothing, which is the exact failure this toolkit exists to
+    prevent, so the count is now derived: a logged component counts only when
+    the author states evidence *and* names first-hand material in `how`.
+
+    Returns (count, components) so the scorecard can say which components
+    earned the points instead of only how many.
+    """
+    counted: list[str] = []
+    for row in rows:
+        if str(getattr(row, "created_by", "")).strip() != "author":
+            continue
+        evidence = str(getattr(row, "evidence", "")).strip()
+        how = str(getattr(row, "how", "")).lower()
+        if not evidence:
+            continue
+        if any(marker in how for marker in ORIGINAL_ASSET_MARKERS):
+            counted.append(str(getattr(row, "component", "")))
+    return min(5, len(counted)), counted[:5]
+
+
+def _assets(scores: dict, rows) -> tuple[int, list[str]]:
+    """The log decides when it has rows; the box is a fallback for a project
+    with no log at all, and says so when used."""
+    if rows:
+        return original_assets_in(rows)
+    return min(5, int(scores.get("original_assets", 0) or 0)), []
+
+
 def book_quality(
     document,
     package_report,
@@ -50,6 +94,7 @@ def book_quality(
     scores: dict,
     prose_report=None,
     fact_ledger=None,
+    rows=None,
 ) -> Scorecard:
     """Book Quality Index, 100 points.
 
@@ -146,11 +191,13 @@ def book_quality(
         15,
         f"{words:,} words with concrete steps; raise by deepening thin chapters",
     )
+    assets, asset_names = _assets(scores, rows)
     card.add(
         "Originality and first-hand contribution",
-        int(scores.get("original_assets", 0)) * 2,
+        assets * 2,
         10,
-        f"{scores.get('original_assets', 0)} of 5 original assets documented in the provenance log",
+        f"{assets} of 5 first-hand components documented in the provenance log"
+        + (f": {', '.join(asset_names)}" if asset_names else ""),
     )
     return card
 
@@ -175,12 +222,18 @@ def human_authenticity(rows, scores: dict) -> Scorecard:
         25,
         f"{len(authored)} of {len(rows)} logged components created by the author",
     )
+    assets, asset_names = _assets(scores, rows)
     card.add(
         "First-hand material",
-        min(20, int(scores.get("original_assets", 0)) * 4),
+        min(20, assets * 4),
         20,
-        f"{scores.get('original_assets', 0)} original assets recorded (stories, tests, "
-        "interviews, surveys, your own photos)",
+        (
+            f"{assets} first-hand component(s) in the log"
+            + (f": {', '.join(asset_names)}" if asset_names else "")
+            if assets
+            else "no logged component names first-hand material (a test, a measurement, "
+            "an interview, a survey, your own photograph)"
+        ),
     )
     card.add(
         "Distinct author voice",

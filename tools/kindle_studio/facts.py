@@ -60,8 +60,11 @@ CLAIM_PATTERNS = (
         "quantity",
         re.compile(
             r"\b\d[\d,]*(?:\.\d+)?\s?-?\s?"
-            r"(?:million|billion|thousand|percent\b|%|hours?|minutes?|seconds?|days?|weeks?"
-            r"|months?|years?|people|users|customers|copies|readers)\b",
+            # Abbreviations matter as much as words: a recipe says "18 min",
+            # not "18 minutes", and a claim nobody is asked about is a claim
+            # nobody checks.
+            r"(?:million|billion|thousand|percent\b|%|hours?|hrs?|minutes?|mins?|seconds?|secs?"
+            r"|days?|weeks?|months?|years?|people|users|customers|copies|readers)\b",
             re.IGNORECASE,
         ),
     ),
