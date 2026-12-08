@@ -212,6 +212,38 @@ def placeholders_in(text: str) -> list[str]:
     return found
 
 
+STALE_SOURCES = (
+    ("manuscript.md", "the manuscript"),
+    ("book.json", "the book metadata"),
+    ("figures/specs.json", "the figure specs"),
+    ("cover/concepts.json", "the cover concepts"),
+)
+
+
+def staleness(project: Path, built: Path) -> list[str]:
+    """Sources newer than the built EPUB, in the order they matter.
+
+    The package validator only ever sees the archive, so a book edited after the
+    last build validates perfectly and is simply not the book the author wrote.
+    A green pre-flight on an out-of-date EPUB is the worst kind of pass: the
+    author is told a different file from the one they have is ready to upload.
+    """
+    if not built.exists():
+        return []
+    built_at = built.stat().st_mtime
+    newer: list[str] = []
+    for relative, label in STALE_SOURCES:
+        path = project / relative
+        if path.exists() and path.stat().st_mtime > built_at + 1:
+            newer.append(label)
+    images = project / "images"
+    if images.exists() and any(
+        item.is_file() and item.stat().st_mtime > built_at + 1 for item in images.iterdir()
+    ):
+        newer.append("an image in images/")
+    return newer
+
+
 def check_source(
     book: dict,
     document,

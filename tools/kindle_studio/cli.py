@@ -679,6 +679,13 @@ def cmd_score(args) -> int:
     built = project / "build" / "book.epub"
     if built.exists():
         package_report = validate.check_package(built)
+        stale_sources = validate.staleness(project, built)
+        if stale_sources:
+            package_report.error(
+                "package.stale",
+                f"{', '.join(stale_sources)} changed after the EPUB was built; the "
+                "package does not contain the current text",
+            )
     else:
         package_report.error("package.absent", "no built EPUB; run 'cli.py build' first")
 
@@ -694,10 +701,13 @@ def cmd_score(args) -> int:
         prose_report,
         fact_ledger,
         log.rows,
+        project,
     )
-    hai = scorecards.human_authenticity(log.rows, scores)
+    hai = scorecards.human_authenticity(log.rows, scores, project)
     licence_ok = bool((project / "LICENCES.md").exists())
-    verdict, blockers = scorecards.gate(bqi, hai, package_report, licence_ok)
+    verdict, blockers = scorecards.gate(
+        bqi, hai, package_report, licence_ok, scorecards.unevidenced(project, scores)
+    )
 
     print(scorecards.render(bqi))
     print(scorecards.render(hai))
@@ -761,10 +771,16 @@ def cmd_preflight(args) -> int:
     else:
         package_report = validate.Report()
         package_report.error("package.absent", "no built EPUB; run 'cli.py build' first")
+    stale_sources = validate.staleness(project, built)
     result.add(
         "Built EPUB",
-        package_report.ok,
-        f"package {package_report.verdict()}" if package_report.ok else _first(package_report),
+        package_report.ok and not stale_sources,
+        (
+            f"package {package_report.verdict()}"
+            if not package_report.ok
+            else f"package {package_report.verdict()}, but {', '.join(stale_sources)} "
+            f"changed after it was built; run 'cli.py build' again"
+        ),
     )
 
     # 3. Facts.
@@ -790,10 +806,13 @@ def cmd_preflight(args) -> int:
         prose.analyse(document, language=_meta(book).language),
         ledger,
         log.rows,
+        project,
     )
-    hai = scorecards.human_authenticity(log.rows, scores)
+    hai = scorecards.human_authenticity(log.rows, scores, project)
     licence_ok = bool((project / "LICENCES.md").exists())
-    verdict, blockers = scorecards.gate(bqi, hai, package_report, licence_ok)
+    verdict, blockers = scorecards.gate(
+        bqi, hai, package_report, licence_ok, scorecards.unevidenced(project, scores)
+    )
     weak = [c for c in bqi.criteria if c.share < 0.7]
     result.add(
         "Book Quality Index",
@@ -942,10 +961,13 @@ def cmd_report(args) -> int:
         prose_report,
         fact_ledger,
         log.rows,
+        project,
     )
-    hai = scorecards.human_authenticity(log.rows, scores)
+    hai = scorecards.human_authenticity(log.rows, scores, project)
     licence_ok = bool((project / "LICENCES.md").exists())
-    verdict, blockers = scorecards.gate(bqi, hai, package_report, licence_ok)
+    verdict, blockers = scorecards.gate(
+        bqi, hai, package_report, licence_ok, scorecards.unevidenced(project, scores)
+    )
     answers = provenance.answer_sheet(log)
 
     listing_html = ""
@@ -1155,6 +1177,7 @@ def cmd_demo(args) -> int:
     target.mkdir(parents=True, exist_ok=True)
     (target / "figures").mkdir(exist_ok=True)
     (target / "cover").mkdir(exist_ok=True)
+    (target / "drafts").mkdir(exist_ok=True)
 
     shutil.copy(source / "manuscript.md", target / "manuscript.md")
     (target / "images").mkdir(exist_ok=True)
@@ -1178,6 +1201,47 @@ def cmd_demo(args) -> int:
         "2026-12-07,one pan and one plate,\n"
         "F002,4 minutes,The one-pan rule,quantity,measured,same three washes,"
         "2026-12-07,one pan and one plate,\n",
+        encoding="utf-8",
+    )
+    # A complete listing, so the worked example can show the listing gate
+    # passing as well as failing.
+    (target / "listing.json").write_text(
+        json.dumps(
+            {
+                "keywords": [
+                    "one pan cooking",
+                    "weeknight dinner ideas",
+                    "cooking for beginners",
+                    "meal planning for one",
+                    "kitchen habits that stick",
+                    "small kitchen cooking",
+                    "cook once eat twice",
+                ],
+                "description": {
+                    "hook": "Weeknight cooking goes wrong before the pan is hot.",
+                    "promise": "Four decisions turn a rushed dinner into a calm one, "
+                    "without a new recipe.",
+                    "inside": [
+                        "The one-pan rule, and the nights it is wrong",
+                        "A timer that replaces tasting",
+                        "The one-line note that turns a night into a method",
+                        "How to repeat a good night without repeating the work",
+                    ],
+                    "for_who": "Anyone who cooks after work and dreads the cleanup "
+                    "more than the cooking.",
+                    "not_for": "Readers looking for restaurant technique or a "
+                    "two-hundred-recipe collection.",
+                    "credibility": "Eleven nights of measured timings in my own "
+                    "kitchen, logged and kept.",
+                    "action": "Cook tonight's dinner in one pan and write one line "
+                    "about it afterwards.",
+                },
+                "price": 6.99,
+                "category": "Cooking, Food & Wine > Methods > Quick & Easy",
+            },
+            indent=2,
+        )
+        + "\n",
         encoding="utf-8",
     )
     (target / "book.json").write_text(
@@ -1230,7 +1294,7 @@ def cmd_demo(args) -> int:
             f"chapter {index},author,"
             "\"written by hand from eleven nights of my own timed washes\","
             f"2026-12-01,{evidence},ai-assisted: editing suggestions,"
-            "\"No disclosure: author-written, AI used only for feedback\"\n"
+            "\"No disclosure: my own words; AI used only for spelling and grammar, which KDP does not ask about\"\n"
             for index, evidence in enumerate(
                 [
                     "drafts/ch01-timings.csv and voice notes",
@@ -1261,6 +1325,46 @@ def cmd_demo(args) -> int:
         "# Licences\n\n"
         "Every figure and the cover in this project were drawn by "
         "tools/kindle_studio. There is no third-party image, icon or font.\n",
+        encoding="utf-8",
+    )
+    # The demo's scorecard states judgements; each one now needs a file, so the
+    # worked example writes them. They are short and fictional, and they show
+    # what "evidence for a judgement" is supposed to look like.
+    (target / "drafts" / "voice-profile.md").write_text(
+        "# Voice profile\n\n"
+        "Derived by hand from three of my own drafts.\n\n"
+        "- Sentences run 8 to 22 words; I break a long one with a short one.\n"
+        "- I open with the situation, not the principle.\n"
+        "- I use one concrete object per paragraph: a pan, a timer, a note.\n"
+        "- I avoid the second person plural and the word 'journey'.\n",
+        encoding="utf-8",
+    )
+    (target / "drafts" / "look-inside.md").write_text(
+        "# Look Inside review\n\n"
+        "Read the first ten percent as a buyer sees it in the sample.\n\n"
+        "- The sample ends mid-method, after the first decision is made.\n"
+        "- The table lands inside the sample, which is the strongest proof on offer.\n"
+        "- No figure appears before the sample ends; consider moving the callout up.\n",
+        encoding="utf-8",
+    )
+    (target / "drafts" / "promise-check.md").write_text(
+        "# Promise check\n\n"
+        "The cover promises four decisions. The book delivers four.\n\n"
+        "- Decision one: the pan. Delivered in chapter two.\n"
+        "- Decision two: the timer. Delivered in chapter three.\n"
+        "- Decision three: the note. Delivered in chapter four.\n"
+        "- Decision four: the repeat. Delivered in chapter six.\n"
+        "- Nothing on the cover is left unpaid. One thing is promised and thin: the\n"
+        "  shopping list, which gets a paragraph rather than a chapter.\n",
+        encoding="utf-8",
+    )
+    (target / "drafts" / "framework.md").write_text(
+        "# The framework\n\n"
+        "**Four decisions before the pan.**\n\n"
+        "Choosing the pan, setting the timer, writing the note, repeating the night.\n"
+        "Three of the four are made before heat. That ordering is the position: most\n"
+        "weeknight cooking advice starts at the recipe, and the recipe is the last\n"
+        "decision, not the first.\n",
         encoding="utf-8",
     )
     print(f"Example project written to {target}")

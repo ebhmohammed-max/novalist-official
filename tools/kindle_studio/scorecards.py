@@ -86,6 +86,65 @@ def _assets(scores: dict, rows) -> tuple[int, list[str]]:
     return min(5, int(scores.get("original_assets", 0) or 0)), []
 
 
+# A criterion that claims a check must point at something that exists. These are
+# the judgements an author makes, and the file that shows they did it. Without
+# this, `"voice_profile_pass": true` earns 15 points for a voice profile no
+# command produces and no file contains — the box was the evidence.
+JUDGEMENT_EVIDENCE = {
+    "voice_profile_pass": (
+        "drafts/voice-profile.md",
+        "there is no voice profile to check it against; write one from your drafts",
+    ),
+    "look_inside_pass": (
+        "drafts/look-inside.md",
+        "nothing records your review of the first ten percent",
+    ),
+    "packaging_pass": (
+        "listing.json",
+        "there is no completed listing.json to approve",
+    ),
+    "promise_pass": (
+        "drafts/promise-check.md",
+        "nothing records your answer on whether the book delivers its promise",
+    ),
+    "original_framework": (
+        "drafts/framework.md",
+        "no file names the framework or position",
+    ),
+}
+
+
+def _backed(flag: str, scores: dict, gaps: list[tuple[str, str]]) -> int:
+    """1 when the flag is set and its evidence exists, else 0."""
+    if not scores.get(flag):
+        return 0
+    return 0 if any(name == flag for name, _ in gaps) else 1
+
+
+def _evidence_note(flag: str, scores: dict, gaps: list[tuple[str, str]], yes: str, no: str) -> str:
+    if scores.get(flag):
+        for name, message in gaps:
+            if name == flag:
+                return f"scorecard claims this but {message}"
+        return yes
+    return no
+
+
+def unevidenced(project: Path | None, scores: dict) -> list[tuple[str, str]]:
+    """Judgement flags asserted in scorecard.json with nothing to support them.
+
+    Returns (flag, what is missing). A project with no path is scored as before:
+    this is a check on claims, and an unknown project has no claims to inspect.
+    """
+    if project is None:
+        return []
+    missing: list[tuple[str, str]] = []
+    for flag, (relative, description) in JUDGEMENT_EVIDENCE.items():
+        if scores.get(flag) and not (project / relative).exists():
+            missing.append((flag, f"{relative} is missing and {description}"))
+    return missing
+
+
 def book_quality(
     document,
     package_report,
@@ -95,6 +154,7 @@ def book_quality(
     prose_report=None,
     fact_ledger=None,
     rows=None,
+    project=None,
 ) -> Scorecard:
     """Book Quality Index, 100 points.
 
@@ -103,6 +163,7 @@ def book_quality(
     scorecard.json the author fills in, and stay unscored until they do.
     """
     card = Scorecard("Book Quality Index")
+    gaps = unevidenced(project, scores)
     body = document.body
     words = document.word_count
     figures_per_chapter = (
@@ -185,21 +246,30 @@ def book_quality(
     )
     card.add(
         "Look Inside strength",
-        int(scores.get("look_inside_pass", 0)) * 5,
+        _backed("look_inside_pass", scores, gaps) * 5,
         5,
-        "first 10% reviewed by the author" if scores.get("look_inside_pass") else "not yet reviewed",
+        _evidence_note(
+            "look_inside_pass", scores, gaps,
+            "first 10% reviewed by the author", "not yet reviewed",
+        ),
     )
     card.add(
         "Packaging quality",
-        int(scores.get("packaging_pass", 0)) * 10,
+        _backed("packaging_pass", scores, gaps) * 10,
         10,
-        "cover, title, subtitle and description approved" if scores.get("packaging_pass") else "not yet approved",
+        _evidence_note(
+            "packaging_pass", scores, gaps,
+            "cover, title, subtitle and description approved", "not yet approved",
+        ),
     )
     card.add(
         "Promise clarity and payoff",
-        (int(scores.get("promise_pass", 0)) * 15) if "promise_pass" in scores else 0,
+        _backed("promise_pass", scores, gaps) * 15,
         15,
-        "author confirmed the book delivers the cover promise" if scores.get("promise_pass") else "not yet confirmed",
+        _evidence_note(
+            "promise_pass", scores, gaps,
+            "author confirmed the book delivers the cover promise", "not yet confirmed",
+        ),
     )
     card.add(
         "Usefulness",
@@ -207,6 +277,31 @@ def book_quality(
         15,
         f"{words:,} words with concrete steps; raise by deepening thin chapters",
     )
+    # Measured, not asserted: `prose` already runs the stock-phrase list over
+    # every chapter, so the passage of a written test is the evidence. The flag
+    # stays as a fallback for projects scored before this measured it.
+    generic = 0
+    if prose_report is not None:
+        generic = sum(
+            finding.count
+            for finding in getattr(prose_report, "findings", [])
+            if finding.code in {"prose.generic", "prose.crutch"}
+        )
+    if prose_report is not None:
+        filler_points = 10 if generic == 0 else 3
+        filler_note = (
+            "no stock phrase or template construction found in any chapter"
+            if generic == 0
+            else f"{generic} stock phrase(s) or template construction(s) found by `prose`"
+        )
+    else:
+        filler_points = 10 if scores.get("filler_check_pass") else 3
+        filler_note = (
+            "the anti-generic list was run over every chapter (asserted)"
+            if scores.get("filler_check_pass")
+            else "filler pass not run"
+        )
+    card.add("Absence of generic filler", filler_points, 10, filler_note)
     assets, asset_names = _assets(scores, rows)
     card.add(
         "Originality and first-hand contribution",
@@ -218,7 +313,7 @@ def book_quality(
     return card
 
 
-def human_authenticity(rows, scores: dict) -> Scorecard:
+def human_authenticity(rows, scores: dict, project=None) -> Scorecard:
     """Human Authenticity Index, 100 points, scored from the provenance log.
 
     `rows` are provenance Row records. Nothing here reads a detector score or
@@ -227,6 +322,7 @@ def human_authenticity(rows, scores: dict) -> Scorecard:
     """
     card = Scorecard("Human Authenticity Index")
     total = len(rows) or 1
+    gaps = unevidenced(project, scores)
     authored = [r for r in rows if r.created_by == "author"]
     assisted = [r for r in rows if r.ai_involvement != "none"]
     generated = [r for r in rows if r.ai_involvement == "ai-generated"]
@@ -251,13 +347,21 @@ def human_authenticity(rows, scores: dict) -> Scorecard:
             "an interview, a survey, your own photograph)"
         ),
     )
+    voice_backed = bool(scores.get("voice_profile_pass")) and not any(
+        flag == "voice_profile_pass" for flag, _ in gaps
+    )
     card.add(
         "Distinct author voice",
-        15 if scores.get("voice_profile_pass") else 5,
+        15 if voice_backed else 5,
         15,
         "voice profile checked against the drafts"
-        if scores.get("voice_profile_pass")
-        else "voice profile not yet checked",
+        if voice_backed
+        else (
+            "scorecard claims a voice profile but drafts/voice-profile.md does not "
+            "exist; write the profile from your own drafts"
+            if scores.get("voice_profile_pass")
+            else "voice profile not yet checked"
+        ),
     )
     card.add(
         "Concrete specifics",
@@ -269,11 +373,13 @@ def human_authenticity(rows, scores: dict) -> Scorecard:
     )
     card.add(
         "Original frameworks and opinions",
-        10 if scores.get("original_framework") else 4,
+        10 if _backed("original_framework", scores, gaps) else 4,
         10,
-        "a named framework and a stated position are documented"
-        if scores.get("original_framework")
-        else "no named framework recorded",
+        _evidence_note(
+            "original_framework", scores, gaps,
+            "a named framework and a stated position are documented",
+            "no named framework recorded",
+        ),
     )
     card.add(
         "Absence of generic filler",
@@ -293,9 +399,23 @@ def human_authenticity(rows, scores: dict) -> Scorecard:
     return card
 
 
-def gate(bqi: Scorecard, hai: Scorecard, package_report, licence_ok: bool) -> tuple[str, list[str]]:
-    """Publish-readiness decision. Returns verdict and blocking reasons."""
+def gate(
+    bqi: Scorecard,
+    hai: Scorecard,
+    package_report,
+    licence_ok: bool,
+    gaps: list[tuple[str, str]] | None = None,
+) -> tuple[str, list[str]]:
+    """Publish-readiness decision. Returns verdict and blocking reasons.
+
+    `gaps` are judgement flags asserted with no file behind them. They block
+    rather than merely scoring low: a claim with no evidence behind it is the
+    failure mode this toolkit exists to catch, and "the author ticked a box"
+    is not a publishable answer to whether the book keeps its promise.
+    """
     blockers: list[str] = []
+    for flag, message in gaps or []:
+        blockers.append(f"scorecard claims {flag} but {message}")
     if bqi.total < 90:
         blockers.append(f"Book Quality Index {bqi.total}/100 is below the 90 gate")
     weak = [c for c in bqi.criteria if c.share < 0.7]

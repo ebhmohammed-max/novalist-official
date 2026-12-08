@@ -350,6 +350,24 @@ Layouts: `bar`, `frame`, `stack`, `grid`, `band`. Palettes: `midnight`,
 exactly, and a title line over 24 characters is refused because it cannot read
 in a thumbnail.
 
+### The answer sheet cannot contradict the log
+
+A row logged `ai-assisted: editing suggestions` whose decision reads
+"author-written" used to produce the answer `ai_text: No` with no error anywhere.
+Two columns said opposite things and the disclosure sheet believed the flattering
+one.
+
+Now:
+
+- a decision that asserts authorship while the involvement column records AI
+  assistance is an **error on load**, naming the row;
+- an **empty answer is not an answer**: with no text rows logged, or a row with no
+  decision, the sheet leaves the question blank and tells you to fill the log,
+  rather than answering `No` on your behalf;
+- the `ai_text: No` explanation names the components and the kind of assistance,
+  and says plainly that over-disclosing costs nothing while Amazon removes
+  listings for the opposite.
+
 ### provenance.csv
 
 | column | meaning |
@@ -380,6 +398,39 @@ did work a reader could not repeat from the same sources — a test, a measureme
 a timing, an interview, a survey, an observation, your own photograph. Writing
 your own prose is authorship, not first-hand material, and does not count. The
 scorecard names which components earned the points.
+
+### Every judgement needs its file
+
+`scorecard.json` holds decisions only a person can make. A claim there used to be
+worth its points on its own, so `"voice_profile_pass": true` earned 15 points for
+a voice profile that no command produced and no file contained — the box was the
+evidence.
+
+Each flagged judgement now needs the file that shows you did the work:
+
+| Flag | Needs |
+| --- | --- |
+| `voice_profile_pass` | `drafts/voice-profile.md`, written from your own drafts |
+| `look_inside_pass` | `drafts/look-inside.md`, your review of the sample a buyer sees |
+| `packaging_pass` | a completed `listing.json` |
+| `promise_pass` | `drafts/promise-check.md`, whether the book delivers its cover |
+| `original_framework` | `drafts/framework.md`, the framework or position, named |
+
+Without the file the criterion scores **zero**, the evidence line says which file
+is missing, and the claim becomes a **blocking reason** on the gate. `filler_check_pass`
+is no longer read at all: `prose` already runs the stock-phrase list over every
+chapter, so the measurement is the evidence and the box was a worse one.
+
+### A stale build is not a pass
+
+The package validator only sees the archive. Text edited after `build` validates
+perfectly and is simply not the book you wrote, so `preflight` used to print
+`Built EPUB: package PASS` for an EPUB missing a chapter you had just added.
+
+`preflight` and `score` now compare modification times against the built EPUB. If
+`manuscript.md`, `book.json`, a figure spec, the cover concepts or any image in
+`images/` is newer, the build is **stale**: the pre-flight fails that row and `score`
+refuses to award packaging points, with the instruction to build again.
 
 ### scorecard.json
 

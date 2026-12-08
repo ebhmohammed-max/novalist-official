@@ -1934,6 +1934,165 @@ class ListingTests(unittest.TestCase):
 # ── end-to-end ──────────────────────────────────────────────────────────────
 
 
+class DisclosureContradictionTests(unittest.TestCase):
+    """The log must not say two opposite things in adjacent columns.
+
+    A row logged as AI-assisted whose disclosure decision says
+    "author-written" produced the answer `ai_text: No` with no error at all.
+    """
+
+    def row(self, involvement="ai-assisted: editing suggestions",
+            decision="No disclosure: author-written"):
+        return provenance.Row("chapter 1", "author", "written by hand", "2026-12-01",
+                              "drafts/ch01.md", involvement, decision)
+
+    def test_assisted_plus_author_written_is_flagged(self):
+        log = provenance.Provenance(rows=[self.row()], errors=[])
+        self.assertEqual(1, len(provenance._contradictions(log.rows)))
+
+    def test_a_coherent_row_is_not_flagged(self):
+        row = self.row(decision="No disclosure: my own words, AI used only for spelling")
+        self.assertEqual([], provenance._contradictions([row]))
+
+    def test_an_empty_answer_is_not_an_answer(self):
+        log = provenance.Provenance(rows=[], errors=[])
+        answers = provenance.answer_sheet(log)
+        self.assertEqual("", answers["ai_text"][0])
+        self.assertIn("will not accept a blank", answers["ai_text"][1])
+
+    def test_a_row_without_a_decision_cannot_produce_an_answer(self):
+        row = self.row(decision="")
+        log = provenance.Provenance(rows=[row], errors=[])
+        self.assertEqual("", provenance.answer_sheet(log)["ai_text"][0])
+
+    def test_a_contradiction_is_an_error_on_load(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "p.csv"
+            path.write_text(
+                "component,created_by,how,date,evidence,ai_involvement,disclosure_decision\n"
+                'chapter 1,author,written,2026-12-01,drafts/c.md,'
+                '"ai-assisted: editing suggestions","No disclosure: author-written"\n'
+            )
+            log = provenance.load(path)
+            self.assertTrue(any("author-written" in e for e in log.errors))
+
+    def test_ai_generated_still_answers_yes(self):
+        row = self.row("ai-generated", "Disclosed as AI-generated text")
+        log = provenance.Provenance(rows=[row], errors=[])
+        self.assertEqual("Yes", provenance.answer_sheet(log)["ai_text"][0])
+
+
+class StaleBuildTests(unittest.TestCase):
+    """A green light on an out-of-date EPUB is the worst kind of pass."""
+
+    def project(self, root: Path) -> Path:
+        project = root / "book"
+        project.mkdir()
+        (project / "manuscript.md").write_text("# One\nProse.\n")
+        (project / "build").mkdir()
+        (project / "build" / "book.epub").write_bytes(b"x")
+        return project
+
+    def test_a_newer_manuscript_makes_the_build_stale(self):
+        import os
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self.project(Path(tmp))
+            built = project / "build" / "book.epub"
+            old = time.time() - 600
+            os.utime(built, (old, old))
+            (project / "manuscript.md").write_text("# One\nEdited.\n")
+            self.assertIn("the manuscript", validate.staleness(project, built))
+
+    def test_an_up_to_date_build_is_not_stale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self.project(Path(tmp))
+            built = project / "build" / "book.epub"
+            self.assertEqual([], validate.staleness(project, built))
+
+    def test_a_new_image_makes_the_build_stale(self):
+        import os
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self.project(Path(tmp))
+            built = project / "build" / "book.epub"
+            old = time.time() - 600
+            os.utime(built, (old, old))
+            (project / "images").mkdir()
+            (project / "images" / "new.png").write_bytes(b"x")
+            self.assertIn("an image in images/", validate.staleness(project, built))
+
+
+class JudgementEvidenceTests(unittest.TestCase):
+    """A ticked box is not evidence for a judgement."""
+
+    FLAGS = ("voice_profile_pass", "look_inside_pass", "packaging_pass",
+             "promise_pass", "original_framework")
+
+    def test_every_flag_without_its_file_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gaps = scorecards.unevidenced(Path(tmp), {flag: True for flag in self.FLAGS})
+            self.assertEqual(len(self.FLAGS), len(gaps))
+
+    def test_the_file_makes_the_claim_stand(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            (project / "drafts").mkdir()
+            (project / "drafts" / "voice-profile.md").write_text("# Voice\nMine.\n")
+            gaps = scorecards.unevidenced(project, {"voice_profile_pass": True})
+            self.assertEqual([], gaps)
+
+    def test_no_claim_means_no_gap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual([], scorecards.unevidenced(Path(tmp), {}))
+
+    def test_a_claim_without_evidence_blocks_the_gate(self):
+        from tools.kindle_studio import validate
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            gaps = scorecards.unevidenced(project, {"promise_pass": True})
+            bqi = scorecards.Scorecard("BQI")
+            bqi.add("Everything", 100, 100, "fine")
+            hai = scorecards.Scorecard("HAI")
+            hai.add("Everything", 100, 100, "fine")
+            verdict, blockers = scorecards.gate(bqi, hai, validate.Report(), True, gaps)
+            self.assertEqual("NOT READY", verdict)
+            self.assertTrue(any("promise_pass" in b for b in blockers))
+
+    def test_an_unevidenced_claim_scores_nothing(self):
+        from tools.kindle_studio import validate
+
+        with tempfile.TemporaryDirectory() as tmp:
+            document = manuscript.parse("# One\nProse.\n")
+            card = scorecards.book_quality(
+                document, validate.Report(), [], None,
+                {"look_inside_pass": True, "packaging_pass": True, "promise_pass": True},
+                None, None, [], Path(tmp),
+            )
+            points = {c.name: c.points for c in card.criteria}
+            self.assertEqual(0, points["Look Inside strength"])
+            self.assertEqual(0, points["Packaging quality"])
+            self.assertEqual(0, points["Promise clarity and payoff"])
+
+    def test_filler_is_measured_from_the_prose_report(self):
+        from tools.kindle_studio import validate
+
+        document = manuscript.parse(
+            "# One\nIn today's fast-paced world, we delve into pan. Another sentence here.\n"
+        )
+        report = prose.analyse(document)
+        card = scorecards.book_quality(
+            document, validate.Report(), [], None, {"filler_check_pass": True}, report, None, [], None
+        )
+        criterion = next(c for c in card.criteria if c.name == "Absence of generic filler")
+        self.assertEqual(3, criterion.points)
+        # Two hits: the opener and "delve into"; the prose module finds both.
+        self.assertIn("2 stock", criterion.evidence)
+
+
 class LanguageAwarenessTests(unittest.TestCase):
     """Flesch was fitted to English. Outside it, a number must not pretend to
     be a reading age, and the scorecard must not deduct for a band that does
