@@ -394,6 +394,24 @@ and still printed the tagline over the graphic's bottom edge.
 Kinds: `steps`, `flow`, `compare`, `matrix`, `callout`, `cycle`.
 Palettes: `slate`, `ink`, `warm`, `forest`, `jade`.
 
+Every kind of figure wraps its text inside the box that holds it, and the box
+grows to fit. That was not true of two of them: `matrix` drew every cell on one
+line at a fixed size and a fixed 64 px row height, so a cell longer than its
+column ran straight through the next column's text and off the edge of the
+image; `compare` did the same with its column headings. Both now measure,
+wrap, and size the row to the tallest cell in it.
+
+`cycle` had a worse fault. Its node titles wrapped to two lines and then drew
+both at the same baseline, so any title long enough to wrap printed on top of
+itself and the node became a smear. Titles now stack, the node is tall enough
+for two lines, and a title that needs a third is an error naming the node.
+
+One measurement was also wrong in a way that showed as uneven panels: row
+heights were estimated from a character count at an assumed 0.47 em per glyph,
+while the text was drawn using real per-glyph advances. A panel holding narrow
+letters came out too short for its own text. The estimator now runs the same
+wrapper the renderer does.
+
 The renderer **refuses** a figure rather than shipping a bad one: missing alt
 text, an unknown kind or palette, more items than the layout holds, a title too
 long for the width, or any text that falls under a 4.5:1 contrast ratio.

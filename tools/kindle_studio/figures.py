@@ -70,6 +70,8 @@ PALETTES: dict[str, dict[str, str]] = {
 }
 
 PAD = 64  # outer margin at 1200 px width
+NODE_TITLE_LINES = 2
+NODE_TITLE_CHARS = 30
 BADGE_R = 26
 
 # One type system for every figure: a title, a deck, item headings, body copy
@@ -291,12 +293,18 @@ def _measure_header(title: str | None, subtitle: str | None, width: int = 1200) 
 
 
 def _body_height(text: str, width: float, size: float = BODY_SIZE) -> int:
-    """Height of wrapped body copy, without needing a canvas."""
+    """Height of wrapped body copy.
+
+    This used to estimate from a character count (~0.47 em per glyph), while
+    `_paragraph` laid the same text out with real glyph measurements. The two
+    disagree for any word that is not average width, so a row box could be
+    drawn too short for the text it contains, or needlessly tall. The renderer
+    and the measurer now use the same wrapper.
+    """
     if not text:
         return 0
-    per_line = max(1, int(width / (size * 0.47)))
-    lines = max(1, len(text) // per_line + 1)
-    return lines * int(size * 1.45)
+    lines = _wrap(Canvas(int(width) + 200, 10), text, width, size)
+    return max(1, len(lines)) * int(size * 1.45)
 
 
 # ── steps ─────────────────────────────────────────────────────────────────────
@@ -424,7 +432,25 @@ def _build_compare(spec: dict, style: _Style, width: int, ident: str):
         for row in rows
     ]
 
-    head_h = 66
+    # Headers wrap. They used to be drawn on one line at a fixed size with
+    # nothing measuring them, so a long column heading ran past the panel and
+    # off the edge of the figure, cut mid-word.
+    head_size = 24.0
+    while head_size > 16.0:
+        head_lines = [
+            _wrap(Canvas(width, 10), str(label), text_w - 8, head_size)
+            for label in heads
+        ]
+        if all(len(lines) <= 2 for lines in head_lines):
+            break
+        head_size -= 2.0
+    else:
+        raise FigureError(
+            f"{ident}: a column heading needs more than two lines even at 16 px; "
+            "shorten the 'headers'"
+        )
+    head_h = 44 + (max(len(lines) for lines in head_lines) - 1) * int(head_size * 1.35) + 18
+
     header = _measure_header(spec.get("title"), spec.get("subtitle"), width)
     total = header + head_h + sum(row_heights) + 12 * (len(rows) - 1) + 24
     canvas = Canvas(width, total, background=style.ground)
@@ -432,12 +458,18 @@ def _build_compare(spec: dict, style: _Style, width: int, ident: str):
 
     left_x = PAD
     right_x = PAD + col_w + col_gap
-    for x, label, fill, ink in (
-        (left_x, heads[0], style.panel, style.muted),
-        (right_x, heads[1], mix(style.accent, style.ground, 0.85), style.accent),
+    for (x, label, fill, ink), lines in zip(
+        (
+            (left_x, heads[0], style.panel, style.muted),
+            (right_x, heads[1], mix(style.accent, style.ground, 0.85), style.accent),
+        ),
+        head_lines,
     ):
         canvas.rect(x, y, col_w, head_h, fill, radius=10)
-        canvas.display_text(x + 24, y + 44, str(label), 24.0, ink, 0.06, 0.11)
+        baseline = y + 44
+        for line in lines:
+            canvas.display_text(x + 24, baseline, line, head_size, ink, 0.06, 0.11)
+            baseline += int(head_size * 1.35)
     y += head_h + 14
 
     for row, row_h in zip(rows, row_heights):
@@ -470,32 +502,62 @@ def _build_matrix(spec: dict, style: _Style, width: int, ident: str):
     inner = width - 2 * PAD
     cell_w = inner // len(columns)
     cell_text = cell_w - 30
-    head_h = 62
-    row_h = 64
+    measure = Canvas(width, 10)
+
+    # Headers and cells both wrap. Neither did: every one was drawn on a single
+    # line at a fixed size, so a cell longer than its column ran through the
+    # next column's text and off the edge of the figure, and the rows were a
+    # fixed 64 px tall regardless of what they held.
+    head_size = LABEL_SIZE + 2
+    head_lines = [
+        _wrap(measure, str(heading), cell_text, head_size) for heading in columns
+    ]
+    if any(len(lines) > 2 for lines in head_lines):
+        raise FigureError(
+            f"{ident}: a column heading needs more than two lines at {head_size:.0f} px; "
+            "shorten the 'columns' or use a wider figure"
+        )
+    head_h = 42 + (max(len(lines) for lines in head_lines) - 1) * int(head_size * 1.35) + 16
+
+    cell_size = BODY_SIZE - 4
+    cell_pitch = int(cell_size * 1.45)
+    cell_lines = [
+        [_wrap(measure, str(cell), cell_text, cell_size) for cell in row] for row in rows
+    ]
+    row_heights = [
+        max(len(lines) for lines in row) * cell_pitch + 30 for row in cell_lines
+    ]
+
     header = _measure_header(spec.get("title"), spec.get("subtitle"), width)
-    total = header + head_h + row_h * len(rows) + 24
+    total = header + head_h + sum(row_heights) + 24
     canvas = Canvas(width, total, background=style.ground)
     y = _draw_header_into(canvas, spec, style, width, ident)
 
-    for index, heading in enumerate(columns):
+    for index, lines in enumerate(head_lines):
         x = PAD + index * cell_w
         canvas.rect(x, y, cell_w - 3, head_h, style.accent, radius=6)
-        canvas.display_text(x + 14, y + 42, str(heading), LABEL_SIZE + 2, style.accent_text, 0.08, 0.11)
+        baseline = y + 42
+        for line in lines:
+            canvas.display_text(x + 14, baseline, line, head_size, style.accent_text, 0.08, 0.11)
+            baseline += int(head_size * 1.35)
     y += head_h
-    for r_index, row in enumerate(rows):
+    for r_index, (row, row_h) in enumerate(zip(cell_lines, row_heights)):
         fill = style.panel if r_index % 2 == 0 else mix(style.panel, style.ground, 0.45)
-        for c_index, cell in enumerate(row):
+        for c_index, lines in enumerate(row):
             x = PAD + c_index * cell_w
             canvas.rect(x, y, cell_w - 3, row_h - 3, fill)
-            canvas.display_text(
-                x + 14,
-                y + 42,
-                str(cell),
-                BODY_SIZE - 4,
-                style.text if c_index == 0 else style.muted,
-                0.01,
-                WEIGHT_BODY,
-            )
+            baseline = y + 40
+            for line in lines:
+                canvas.display_text(
+                    x + 14,
+                    baseline,
+                    line,
+                    cell_size,
+                    style.text if c_index == 0 else style.muted,
+                    0.01,
+                    WEIGHT_BODY,
+                )
+                baseline += cell_pitch
         y += row_h
     return canvas, total, []
 
@@ -540,7 +602,8 @@ def _build_callout(spec: dict, style: _Style, width: int, ident: str):
 def _build_cycle(spec: dict, style: _Style, width: int, ident: str):
     items = _items(spec, 3, 5)
     node_w = 300
-    node_h = 132
+    # Tall enough for a two-line title under the number badge.
+    node_h = 96 + NODE_TITLE_LINES * 28
     ring_w = 880
     center_x = width // 2
     body_h = 400
@@ -592,9 +655,19 @@ def _build_cycle(spec: dict, style: _Style, width: int, ident: str):
         canvas.display_text(x + 24, yy + 37, str(index + 1), 18.0, style.accent_text, 0.02, 0.13)
         title = _require(item, "title")
         lines = _wrap(canvas, title, node_w - 34, 22.0)
+        if len(lines) > NODE_TITLE_LINES:
+            raise FigureError(
+                f"{ident}: cycle node {index + 1} needs {len(lines)} lines at 22 px "
+                f"and a node holds {NODE_TITLE_LINES}; shorten the title to about "
+                f"{NODE_TITLE_CHARS} characters"
+            )
+        # Each line gets its own baseline. Every line used to be drawn at
+        # yy + 82, so a two-line title printed on top of itself and the node
+        # became a smear of overlapping glyphs.
         ty = yy + 82
-        for line in lines[:2]:
+        for line in lines:
             canvas.display_text(x + 17, ty, line, 22.0, style.text, 0.01, 0.1)
+            ty += 28
         if str(item.get("body", "")).strip():
             warnings.append(f"{ident}: cycle node text is not drawn; put the detail in the caption")
     return canvas, total, warnings

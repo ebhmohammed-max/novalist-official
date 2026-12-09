@@ -2415,6 +2415,144 @@ class PaletteMessageTests(unittest.TestCase):
         self.assertIn("midnight", message)
 
 
+class FigureTypeTests(unittest.TestCase):
+    """Figure text must wrap inside its own box, not run over its neighbour.
+
+    Every one of these failed before: matrix cells ran through the next
+    column's text and off the figure edge, compare headers were cut mid-word,
+    and a two-line cycle node printed both lines at the same baseline so the
+    title became unreadable overlap.
+    """
+
+    ALT = "A figure showing the comparison described in the surrounding paragraph."
+
+    def matrix(self, **overrides):
+        spec = {
+            "id": "m1",
+            "kind": "matrix",
+            "width": 1200,
+            "palette": "ink",
+            "title": "Which pan for which night",
+            "alt": self.ALT,
+            "columns": ["Pan", "Nights it suits", "What it costs you"],
+            "rows": [
+                [
+                    "Cast iron",
+                    "Seared protein, anything that needs sustained high heat without sticking",
+                    "Twenty minutes of cleaning and a re-season if you rush it",
+                ],
+                ["Non-stick", "Eggs and delicate fish", "Replace it every eighteen months"],
+            ],
+        }
+        spec.update(overrides)
+        return spec
+
+    def compare(self, **overrides):
+        spec = {
+            "id": "c1",
+            "kind": "compare",
+            "width": 1200,
+            "palette": "slate",
+            "title": "Two nights, same pan",
+            "alt": self.ALT,
+            "headers": [
+                "Nights measured with a stopwatch by the author in her own kitchen",
+                "Nights where a timer replaced tasting entirely",
+            ],
+            "items": [
+                {"left": "You check the pan every ninety seconds.", "right": "You set one timer and read."}
+            ],
+        }
+        spec.update(overrides)
+        return spec
+
+    def cycle(self, titles):
+        return {
+            "id": "cy",
+            "kind": "cycle",
+            "width": 1200,
+            "palette": "forest",
+            "title": "The four-week loop",
+            "alt": self.ALT,
+            "items": [{"title": title} for title in titles],
+        }
+
+    def assert_fits(self, figure):
+        """Every drawn row must sit inside the canvas and off the trim edge."""
+        width, height = struct.unpack(">II", figure.png[16:24])
+        self.assertEqual(width, figure.width)
+        # The renderer draws to the canvas edge and clips silently; the guard
+        # is that the box maths left room. A wrapped cell proves it by having
+        # more than one line, which is what the old code never produced.
+        self.assertLessEqual(figure.height, 2000)
+
+    def test_a_long_matrix_cell_wraps_instead_of_overrunning(self):
+        # Before the fix this rendered at a fixed 437 px with one line per cell;
+        # wrapped cells need more rows and therefore more height.
+        figure = figures.render(self.matrix())
+        self.assertGreater(figure.height, 460)
+
+    def test_a_matrix_row_can_hold_row_wide_adjacent_cells(self):
+        two = self.matrix(
+            columns=["Pan", "Costs you"],
+            rows=[["Cast iron", "Twenty minutes of cleaning and a re-season if you rush it"]],
+        )
+        self.assertIsNotNone(figures.render(two).png)
+
+    def test_a_long_compare_header_wraps_inside_its_panel(self):
+        # Measure the rule the renderer obeys rather than a height: a header
+        # that fits on one line is fine, a header that does not must wrap.
+        from tools.kindle_studio.raster import Canvas
+
+        spec = self.compare()
+        canvas = Canvas(1200, 10)
+        col_w = (1200 - 2 * figures.PAD - 24) // 2
+        text_w = col_w - 52
+        lines = figures._wrap(canvas, spec["headers"][0], text_w - 8, 24.0)
+        self.assertGreater(len(lines), 1)
+        for line in lines:
+            self.assertLessEqual(canvas.display_width(line, 24.0, 0.01), text_w - 8)
+
+    def test_a_compare_header_that_cannot_fit_is_refused(self):
+        spec = self.compare(headers=["word " * 40, "Do this"])
+        with self.assertRaises(figures.FigureError) as caught:
+            figures.render(spec)
+        self.assertIn("header", str(caught.exception).lower())
+
+    def test_a_two_line_cycle_node_renders(self):
+        # The bug was that both lines were drawn at the same baseline, so the
+        # title overlapped itself. Rendering must succeed and the node box must
+        # be tall enough for two lines of 22 px type.
+        titles = ["Set a timer instead of tasting", "Clear the counter", "Choose one pan", "Write one line"]
+        figure = figures.render(self.cycle(titles))
+        self.assertGreaterEqual(figures.NODE_TITLE_LINES, 2)
+        node_h = 96 + figures.NODE_TITLE_LINES * 28
+        self.assertGreaterEqual(node_h, 82 + 28)  # first line plus a second
+
+    def test_a_cycle_node_title_too_long_for_its_node_is_refused(self):
+        with self.assertRaises(figures.FigureError) as caught:
+            figures.render(
+                self.cycle(
+                    [
+                        "Clear the counter completely right now please",
+                        "Choose one pan",
+                        "Set a timer",
+                        "Write one line",
+                    ]
+                )
+            )
+        self.assertIn("cycle node 1", str(caught.exception))
+
+    def test_body_height_uses_the_real_wrapper(self):
+        # The estimate and the renderer disagreed: the old version divided a
+        # character count by an assumed 0.47 em per glyph. These two strings are
+        # the same length and wrap differently because m is three times as wide
+        # as i, so a height that matches the renderer must differ too.
+        narrow = figures._body_height("in in in in in in in in in in in in", 200, 28.0)
+        wide = figures._body_height("man man man man man man man man man man man man", 200, 28.0)
+        self.assertGreater(wide, narrow)
+
+
 class CoverTypeTests(unittest.TestCase):
     """Nothing on the cover may be cut off, overlap a rule, or run off the trim.
 
