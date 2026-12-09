@@ -213,7 +213,13 @@ def parse(text: str) -> Document:
 
         note = NOTE_RE.match(stripped)
         if note:
-            ensure().blocks.append(Box(note.group(1), note.group(2).strip()))
+            body = note.group(2).strip()
+            if not body:
+                raise ManuscriptError(
+                    f"line {index}: the {note.group(1)} box is empty; a box with no "
+                    "text renders as a label over nothing"
+                )
+            ensure().blocks.append(Box(note.group(1), body))
             continue
 
         image = IMAGE_RE.match(stripped)
@@ -250,6 +256,30 @@ def parse(text: str) -> Document:
         if bullet:
             ensure().blocks.append(("li", bullet.group(1).strip()))
             continue
+
+        # A line that opens with a marker is never prose. Before this, a marker
+        # the parser did not understand — a capitalised [[Note: ...]], a typo in
+        # the name, a missing closing bracket — fell through to the paragraph
+        # case and shipped its own syntax to the reader, brackets and all.
+        if stripped.startswith("\\[["):
+            # Escaped with a backslash: the author wants the brackets on the page.
+            # This has to come before the check below, which raises.
+            ensure().blocks.append(("p", stripped[1:]))
+            continue
+        if stripped.startswith("[["):
+            raise ManuscriptError(
+                f"line {index}: {stripped[:40]!r} looks like a marker but was not "
+                f"understood. Known markers are [[figure: id]], [[note: text]] and "
+                f"[[try: text]], written in lower case with both brackets closed. "
+                f"If you meant this as literal text, start the line with a "
+                f"backslash."
+            )
+        if stripped.startswith("!") and not stripped.startswith("!["):
+            raise ManuscriptError(
+                f"line {index}: {stripped[:40]!r} starts with '!' but is not an "
+                "image. Images are ![alt text](images/file.png). Notes and action "
+                "boxes are written [[note: text]] and [[try: text]]."
+            )
 
         ensure().blocks.append(("p", stripped))
 

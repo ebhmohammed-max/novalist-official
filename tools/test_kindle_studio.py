@@ -3425,6 +3425,63 @@ class ImageBuildGateTests(unittest.TestCase):
             self.assertEqual(cli.main(["build", "--project", str(project)]), 0)
 
 
+class MarkerStrictnessTests(unittest.TestCase):
+    """An unrecognised marker must never reach the reader as literal text.
+
+    Every one of these used to parse as an ordinary paragraph, so the reader
+    saw the author's own markup: `[[Note: ...]]` with the capital, a note with
+    a bracket missing, and an `!note` line all printed as prose.
+    """
+
+    def parse(self, line: str):
+        return manuscript.parse(f"# A chapter\nProse paragraph.\n\n{line}\n")
+
+    def test_capitalised_marker_is_refused(self):
+        with self.assertRaises(manuscript.ManuscriptError) as caught:
+            self.parse("[[Note: A key idea]]")
+        self.assertIn("marker", str(caught.exception))
+
+    def test_unknown_marker_name_is_refused(self):
+        for line in ("[[tip: A tip]]", "[[warning: Careful]]", "[[aside: Thing]]"):
+            with self.assertRaises(manuscript.ManuscriptError, msg=line):
+                self.parse(line)
+
+    def test_unclosed_marker_is_refused(self):
+        with self.assertRaises(manuscript.ManuscriptError):
+            self.parse("[[note: unclosed")
+
+    def test_a_figure_id_with_a_space_is_refused(self):
+        with self.assertRaises(manuscript.ManuscriptError):
+            self.parse("[[figure: fig one]]")
+
+    def test_an_empty_box_is_refused(self):
+        for line in ("[[note:]]", "[[try:  ]]", "[[note:   ]]"):
+            with self.assertRaises(manuscript.ManuscriptError, msg=line):
+                self.parse(line)
+
+    def test_an_exclamation_that_is_not_an_image_is_refused(self):
+        with self.assertRaises(manuscript.ManuscriptError) as caught:
+            self.parse("!note A note")
+        self.assertIn("image", str(caught.exception))
+
+    def test_the_documented_markers_still_work(self):
+        document = manuscript.parse(
+            "# A\nProse.\n\n[[note: A key idea.]]\n\n[[try: Do the thing.]]\n"
+        )
+        kinds = [b.kind for b in document.chapters[0].blocks if isinstance(b, manuscript.Box)]
+        self.assertEqual(kinds, ["note", "try"])
+
+    def test_an_escaped_marker_is_printed_literally(self):
+        document = manuscript.parse("# A\nProse.\n\n\\[[note: literal]] here.\n")
+        paragraphs = [b[1] for b in document.chapters[0].blocks if b[0] == "p"]
+        self.assertIn("[[note: literal]] here.", paragraphs)
+
+    def test_square_brackets_that_are_not_markers_are_still_prose(self):
+        document = manuscript.parse("# A\nProse.\n\n[An aside] in brackets is prose.\n")
+        paragraphs = [b[1] for b in document.chapters[0].blocks if b[0] == "p"]
+        self.assertIn("[An aside] in brackets is prose.", paragraphs)
+
+
 class DuplicateTitleTests(unittest.TestCase):
     """Two chapters cannot share a title, or one of them vanishes from the TOC."""
 

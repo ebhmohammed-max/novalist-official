@@ -304,6 +304,22 @@ Rules the parser enforces rather than guessing:
 - A `{front}`, `{/front}`, `{back}`, `{/back}` marker governs what follows it.
 - A table needs a `---` separator row and the same number of cells in every row.
 - `[[toc]]` is refused; the toolkit builds the table of contents itself.
+- A line that opens with `[[` must be a marker the parser knows, or the build
+  stops and says so. A capitalised `[[Note: …]]`, an unknown name like
+  `[[tip: …]]`, a missing closing bracket and a figure id containing a space
+  are all refused.
+- A line opening with `!` must be an image, `![alt](path)`. `!note` is not a
+  marker.
+- An empty box, `[[note:]]`, is refused: it renders as a label over nothing.
+- Text that really is brackets is written with a leading backslash,
+  `\[[note: literal]]`, and reaches the page with the backslash removed.
+
+The last five used to be silent. Anything the parser did not recognise fell
+through to the paragraph case, so the author's markup shipped to the reader
+verbatim — `[[Note: A key idea]]` printed with its brackets, on the page of a
+book the build had called `PASS`. Only `[[toc]]` was ever caught. A parser that
+looks like it accepts a syntax and then prints it instead is worse than one
+that refuses it.
 
 ### Your own photographs and art
 
