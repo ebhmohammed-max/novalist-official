@@ -199,6 +199,7 @@ def _render(spec: _Spec) -> Cover:
     title_height = len(spec.title_lines) * (size + leading) - leading
 
     band_bottom = int(title_top + title_height + TITLE_GAP_BELOW)
+    usable = KDP_WIDTH - MARGIN * 2
     canvas = Canvas(KDP_WIDTH, KDP_HEIGHT, background=ground, scale=2)
     if inverted:
         canvas.rect(0, BAND_TOP, KDP_WIDTH, band_bottom - BAND_TOP, accent)
@@ -241,13 +242,15 @@ def _render(spec: _Spec) -> Cover:
         y += 34
     canvas.rect(MARGIN, int(y), KDP_WIDTH - MARGIN * 2, 3, mix(text, ground, 0.55))
 
+    # The tagline used to be set as one line with no width limit, so anything
+    # longer than the canvas was cut mid-word at the trim edge. It wraps now,
+    # and it may not grow up into the subtitle's rule or down into the author's
+    # lane.
     if spec.tagline:
-        canvas.display_text(
-            MARGIN, ZONE_AUTHOR - 150, spec.tagline.upper(), 30.0, accent, 0.18, weight=0.12
-        )
+        _tagline(canvas, spec.concept, spec.tagline, accent, usable, y + 24)
 
     canvas.rect(MARGIN, ZONE_AUTHOR - 78, 120, 6, accent)
-    canvas.display_text(MARGIN, ZONE_AUTHOR, spec.author.upper(), 44.0, text, 0.15, weight=0.105)
+    _author_line(canvas, spec.author.upper(), text, usable)
 
     pairs = [
         (title_color, accent if inverted else ground, "title"),
@@ -279,6 +282,16 @@ TRACKING = 0.02
 CONDENSE = 0.80
 SUB_SIZE = 44.0
 SUB_TRACKING = 0.03
+TAGLINE_SIZE = 30.0
+TAGLINE_TRACKING = 0.18
+TAGLINE_BASELINE = ZONE_AUTHOR - 150
+TAGLINE_MIN_SIZE = 20.0
+# ZONE_GRAPHIC's lower rule in the bar layout: bottom - 8, eight pixels tall.
+GRAPHIC_BOTTOM_RULE_Y = ZONE_GRAPHIC[1] - 8
+TAGLINE_MAX_LINES = 3
+AUTHOR_SIZE = 44.0
+AUTHOR_MIN_SIZE = 28.0
+AUTHOR_TRACKING = 0.15
 
 
 def _kicker(canvas: Canvas, label: str, color: RGB, baseline: float) -> None:
@@ -335,6 +348,69 @@ def _graphic(
         return
 
     raise CoverError(f"unknown layout {spec.layout!r}")
+
+
+def _tagline(
+    canvas: Canvas,
+    concept: str,
+    text: str,
+    color: RGB,
+    max_width: float,
+    top_limit: float,
+) -> None:
+    """Set the tagline above the author's rule, shrinking it until it fits.
+
+    It used to be drawn as a single line at a fixed size with nothing measuring
+    its width, so a long tagline was cut mid-word at the trim edge — the
+    author's own words, silently truncated, on the cover. It wraps now, and the
+    type shrinks if the wrapped block will not clear the rule below it or the
+    subtitle above it.
+    """
+    # Below the tagline sits the author's accent rule, and below that the
+    # bottom edge of the graphic field. Both are drawn, so the tagline has to
+    # clear them: it used to sit directly on top of the graphic's closing rule.
+    # The block is anchored to the bottom of its lane and grows upward, so it
+    # never drifts into the author's rule no matter how many lines it takes.
+    bottom_limit = min(ZONE_AUTHOR - 78 - 18, GRAPHIC_BOTTOM_RULE_Y - 16)
+    size = TAGLINE_SIZE
+    while size >= TAGLINE_MIN_SIZE:
+        leading = int(size * 1.3)
+        lines = _wrap_display(canvas, text.upper(), max_width, size, TAGLINE_TRACKING)
+        first = bottom_limit - (len(lines) - 1) * leading
+        if len(lines) <= TAGLINE_MAX_LINES and first >= top_limit:
+            baseline = first
+            for line in lines:
+                canvas.display_text(MARGIN, baseline, line, size, color, TAGLINE_TRACKING, weight=0.12)
+                baseline += leading
+            return
+        size -= 2
+    raise CoverError(
+        f"{concept}: the tagline does not fit the cover at a legible size, even "
+        f"at {TAGLINE_MIN_SIZE:.0f}px in {TAGLINE_MAX_LINES} lines; shorten it or "
+        "drop it"
+    )
+
+
+def _author_line(canvas: Canvas, author: str, color: RGB, max_width: float) -> None:
+    """Set the author's name on one line, shrinking until it fits.
+
+    44px is the house size. A long name — or a pen name with two surnames —
+    used to run off the canvas at that size with no error, because nothing
+    measured it before drawing. Below 28px the name is no longer legible in a
+    thumbnail, so past that point the author is asked to shorten it.
+    """
+    size = AUTHOR_SIZE
+    while size > AUTHOR_MIN_SIZE:
+        if canvas.display_width(author, size, AUTHOR_TRACKING) <= max_width:
+            break
+        size -= 2
+    else:
+        raise CoverError(
+            f"the author name {author.title()!r} does not fit on the cover at a "
+            f"legible size ({AUTHOR_MIN_SIZE:.0f}px minimum); use a shorter name "
+            "or a pen name"
+        )
+    canvas.display_text(MARGIN, ZONE_AUTHOR, author, size, color, AUTHOR_TRACKING, weight=0.105)
 
 
 def _wrap_display(canvas: Canvas, text: str, max_width: float, size: float, tracking: float) -> list[str]:

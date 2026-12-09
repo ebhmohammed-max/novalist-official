@@ -2415,6 +2415,78 @@ class PaletteMessageTests(unittest.TestCase):
         self.assertIn("midnight", message)
 
 
+class CoverTypeTests(unittest.TestCase):
+    """Nothing on the cover may be cut off, overlap a rule, or run off the trim.
+
+    The tagline used to be drawn as one line at a fixed size with nothing
+    measuring it, so anything longer than the canvas was truncated mid-word at
+    the edge — silently, with a PASS, because no test looked at the pixels.
+    """
+
+    def spec(self, **overrides):
+        base = {
+            "concept": "c1",
+            "layout": "bar",
+            "palette": "midnight",
+            "title_lines": ["Quiet", "Kitchen"],
+            "author": "Ada Fenwick",
+        }
+        base.update(overrides)
+        return base
+
+    def test_a_long_tagline_wraps_instead_of_being_cut(self):
+        long_tagline = (
+            "The definitive, authoritative, extraordinary and unavoidable manual "
+            "for twenty-first century evening cookery"
+        )
+        result = cover.prepare([self.spec(tagline=long_tagline)])[0]
+        self.assertEqual(struct.unpack(">II", result.png[16:24]), (1600, 2560))
+
+    def test_an_impossible_tagline_is_refused_not_truncated(self):
+        with self.assertRaises(cover.CoverError) as caught:
+            cover.prepare(
+                [
+                    self.spec(
+                        tagline="word " * 60,
+                    )
+                ]
+            )
+        self.assertIn("tagline", str(caught.exception).lower())
+
+    def test_every_tagline_line_fits_inside_the_margins(self):
+        # The measure is what the renderer uses, so this asserts the rule the
+        # drawing code obeys rather than re-deriving the layout.
+        from tools.kindle_studio.raster import Canvas
+
+        canvas = Canvas(1600, 100, background=(0, 0, 0), scale=2)
+        text = "Four decisions, one pan, no recipe, and a calmer evening"
+        for size in (30.0, 26.0, 22.0):
+            lines = cover._wrap_display(
+                canvas, text.upper(), cover.KDP_WIDTH - cover.MARGIN * 2, size, cover.TAGLINE_TRACKING
+            )
+            for line in lines:
+                self.assertLessEqual(
+                    canvas.display_width(line, size, cover.TAGLINE_TRACKING), 1300, line
+                )
+
+    def test_a_very_long_author_name_shrinks_to_fit(self):
+        from tools.kindle_studio.raster import Canvas
+
+        canvas = Canvas(1600, 100, background=(0, 0, 0), scale=2)
+        name = "MAXIMILIAN BARTHOLOMEW FITZGERALD-HOLLINGSWORTH THE THIRD"
+        # Shrinks rather than raising, and the result fits.
+        cover._author_line(canvas, name, (255, 255, 255), 1300)
+
+    def test_an_author_name_that_cannot_fit_is_refused(self):
+        from tools.kindle_studio.raster import Canvas
+
+        canvas = Canvas(1600, 100, background=(0, 0, 0), scale=2)
+        name = "MAXIMILIAN BARTHOLOMEW FITZGERALD-HOLLINGSWORTH WENTWORTH THE THIRD ESQUIRE"
+        with self.assertRaises(cover.CoverError) as caught:
+            cover._author_line(canvas, name, (255, 255, 255), 1300)
+        self.assertIn("shorter name", str(caught.exception))
+
+
 class ListingClaimTests(unittest.TestCase):
     """Claims authors actually write, and the honest sentence that looks like one."""
 

@@ -348,6 +348,26 @@ promises and end with that format's terminator, which is how a truncated file is
 caught: a 96-byte PNG is perfectly valid, so no size threshold would have
 worked — an early attempt at one rejected real artwork.
 
+### Nothing on the cover is cut off
+
+The cover is 1600x2560 and every line of type is fitted before it is drawn. It
+was not always: the tagline and the author line were set at a fixed size with
+nothing measuring them, so a long tagline ran off the right edge and was cut
+mid-word — the author's own words, silently truncated, on the cover of the
+product. A long pen name ran off the same way.
+
+Both are measured now:
+
+| Text | Rule |
+| --- | --- |
+| Tagline | wraps to at most three lines, shrinks to 20px, and must clear the graphic's closing rule above and the author's rule below |
+| Author | shrinks from 44px to fit one line, never below 28px, where it stops being legible in a thumbnail |
+
+Text that cannot fit at those minimums is an error naming the concept, not a
+truncated cover. The tagline lane also sits between two drawn rules, so the
+check reserves both: an earlier version of this fix cleared the author's rule
+and still printed the tagline over the graphic's bottom edge.
+
 ### figures/specs.json
 
 ```json
