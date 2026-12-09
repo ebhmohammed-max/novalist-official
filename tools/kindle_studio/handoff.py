@@ -21,6 +21,19 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+# The blank `cli.py init` writes for the two files that belong to the author.
+# They live here, and `cli.py` imports them, because this module is also what
+# judges the result: written and judged from one constant, a blank can never come
+# back as `ready` merely because it is not empty.
+LAUNCH_SCAFFOLD = (
+    "# Launch plan\n\nWrite this yourself. `cli.py handoff` lists the checks that\n"
+    "are mechanical; the rest is a judgement about your readers.\n"
+)
+TRACKER_SCAFFOLD = (
+    "# Book tracker\n\n| Book | Stage | Gate | What failed | What to change |\n"
+    "| --- | --- | --- | --- | --- |\n| | | | | |\n"
+)
+
 # The numbered set from the spec, in the order the work happens. `source` is the
 # file that would fill it; a missing source produces a placeholder that names it.
 DELIVERABLES = (
@@ -341,8 +354,9 @@ def _d_visuals(project: Path) -> tuple[str, str]:
         lines += [
             "## Rules the figures already follow",
             "",
-            "- Every image has alt text of at least 15 characters, or the build stops.",
-            "- Text on ground must clear a 4.5:1 contrast ratio, checked at render time.",
+            "- Every figure needs alt text of at least 20 characters, or the build",
+            "  stops.",
+            "- Text on ground must clear a 4.5:1 contrast ratio, or the render stops.",
             "- Colour carries meaning only alongside text, never alone.",
             "- Figures are drawn by code from these specs; no photograph and no",
             "  generated image is used, which is why the image disclosure can be 'No'.",
@@ -351,10 +365,48 @@ def _d_visuals(project: Path) -> tuple[str, str]:
     return "\n".join(lines), "ready" if images else "draft"
 
 
+def _author_written(path: Path, scaffold: str) -> str | None:
+    """The body of an author's own file, or None while it is still the blank.
+
+    A filled file counts as written once it says anything the scaffold did not.
+    Comparing against the scaffold rather than testing for non-blank text is the
+    point: the scaffold is not blank, and a set that calls it `ready` is telling
+    the author their plan is done because the toolkit typed three lines.
+    """
+    if not path.exists():
+        return None
+    body = path.read_text(encoding="utf-8")
+    if not body.strip():
+        return None
+    leftovers = "\n".join(
+        line.strip()
+        for line in body.splitlines()
+        if line.strip() and line.strip() not in scaffold
+    ).strip()
+    if not leftovers.strip("-|# ").strip():
+        return None
+    return body
+
+
+def _without_heading(body: str, heading: str) -> str:
+    """Drop the file's own H1 when the numbered document already supplies one.
+
+    The author's `launch.md` starts with `# Launch plan`, and so does the
+    assembled document, because the numbered document owns its title. Pasting
+    the two together gave every launch-plan document two H1s.
+    """
+    trimmed = body.lstrip("\n")
+    first, _, rest = trimmed.partition("\n")
+    text = first.strip().lstrip("#").strip().lower()
+    if first.strip().startswith("#") and text == heading.lower():
+        return rest.lstrip("\n")
+    return body
+
+
 def _d_launch(project: Path) -> tuple[str, str]:
-    path = project / "launch.md"
-    if path.exists() and path.read_text(encoding="utf-8").strip():
-        return "# Launch plan\n\n" + path.read_text(encoding="utf-8"), "ready"
+    body = _author_written(project / "launch.md", LAUNCH_SCAFFOLD)
+    if body is not None:
+        return "# Launch plan\n\n" + _without_heading(body, "Launch plan"), "ready"
     data = _read_json(project / "book.json") or {}
     book = data.get("book") or {}
     lines = [
@@ -394,12 +446,14 @@ def _d_launch(project: Path) -> tuple[str, str]:
 
 def _d_tracker(project: Path) -> tuple[str, str]:
     path = project / "tracker.md"
-    if path.exists() and path.read_text(encoding="utf-8").strip():
-        return "# Book tracker\n\n" + path.read_text(encoding="utf-8"), "ready"
+    body = _author_written(path, TRACKER_SCAFFOLD)
+    if body is not None:
+        return "# Book tracker\n\n" + _without_heading(body, "Book tracker"), "ready"
     return (
         "# Book tracker\n\n"
         "One row per book in the series. The toolkit has no opinion on sales; it\n"
-        "records what you learned so the next book is cheaper to write.\n\n"
+        "records what you learned so the next book is cheaper to write. Table\n"
+        "columns are book, stage, gate, what failed, and what to change.\n\n"
         "| Book | Stage | Gate | What failed | What to change |\n"
         "| --- | --- | --- | --- | --- |\n"
         "| | | | | |\n",
@@ -508,12 +562,24 @@ def readme(handoff: Handoff) -> str:
             f"- **{item.title}** — there is no `{item.path}` yet." for item in handoff.missing
         ]
         lines += [""]
-    drafts = [item for item in handoff.items if item.status in {"draft", "template"}]
-    if drafts:
+    unfinished = [item for item in handoff.items if item.status == "draft"]
+    if unfinished:
         lines += ["## Not finished", ""]
         lines += [
             f"- **{item.title}** — `{item.path}` exists but does not pass its own check."
-            for item in drafts
+            for item in unfinished
+        ]
+        lines += [""]
+    blanks = [item for item in handoff.items if item.status == "template"]
+    if blanks:
+        # A template is not a failure, so it does not belong in a list of them.
+        # Saying "does not pass its own check" about the toolkit's own blank
+        # blames the author for a file they have not been asked to write yet.
+        lines += ["## Still blank", ""]
+        lines += [
+            f"- **{item.title}** — `{item.path}` is the blank `cli.py init` wrote; "
+            "fill it in."
+            for item in blanks
         ]
         lines += [""]
     lines += [

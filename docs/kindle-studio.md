@@ -982,7 +982,13 @@ non-zero while anything is missing, so the set is also a checklist.
 
 Launch plan and tracker are always `template` rather than `missing`: they are
 your files, and the toolkit writes the skeleton and the mechanical checkboxes
-without writing the plan.
+without writing the plan. `init` writes those two blanks and `handoff` judges
+them against the same constant, so a fresh project reports them as `template`
+and the index lists them under *Still blank* — not under *Not finished*, which
+is for files that exist and fail a check. Writing anything of your own into
+`launch.md` makes it `ready`; leaving the scaffold's note in place does not. The
+numbered document owns its `# Launch plan` heading, so the copy of your file
+inside it does not repeat the heading, and the set never contains two H1s.
 
 ---
 

@@ -416,16 +416,10 @@ def cmd_init(args) -> int:
     )
     # The plan and the tracker are the author's own files. Scaffolding them empty
     # is honest: the toolkit will not write a launch plan on the author's behalf.
-    (project / "launch.md").write_text(
-        "# Launch plan\n\nWrite this yourself. `cli.py handoff` lists the checks that\n"
-        "are mechanical; the rest is a judgement about your readers.\n",
-        encoding="utf-8",
-    )
-    (project / "tracker.md").write_text(
-        "# Book tracker\n\n| Book | Stage | Gate | What failed | What to change |\n"
-        "| --- | --- | --- | --- | --- |\n| | | | | |\n",
-        encoding="utf-8",
-    )
+    # `handoff` judges these two against the same constants, so the blank cannot
+    # be mistaken for finished work later.
+    (project / "launch.md").write_text(handoff_mod.LAUNCH_SCAFFOLD, encoding="utf-8")
+    (project / "tracker.md").write_text(handoff_mod.TRACKER_SCAFFOLD, encoding="utf-8")
     print(f"Scaffolded {book_rel}")
     print(
         "Next: put your manuscript in place. If you wrote it in Word or Google Docs,"

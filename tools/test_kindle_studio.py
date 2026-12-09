@@ -3748,6 +3748,116 @@ class DuplicateTitleTests(unittest.TestCase):
             self.assertEqual(text.count("text/c001.xhtml"), 1)
 
 
+class AuthorFileStatusTests(unittest.TestCase):
+    """The scaffold the toolkit writes must not read back as finished work.
+
+    `cli.py init` writes launch.md and tracker.md with a heading and a note. The
+    handoff set called both `ready`, because "exists and is not blank" was the
+    whole test — so a brand-new project reported its launch plan complete.
+    """
+
+    def project(self, root: Path) -> Path:
+        from tools.kindle_studio import cli
+
+        project = root / "book"
+        cli.main(
+            ["init", "--project", str(project), "--code", "K-1",
+             "--title", "Quiet Kitchen", "--author", "Ada"]
+        )
+        return project
+
+    def statuses(self, project: Path) -> dict[str, str]:
+        return {item.key: item.status for item in handoff.build(project).items}
+
+    def test_a_fresh_scaffold_reports_both_author_files_as_template(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            statuses = self.statuses(self.project(Path(tmp)))
+        self.assertEqual(statuses["10_Launch_Plan"], "template")
+        self.assertEqual(statuses["11_Book_Tracker"], "template")
+
+    def test_the_file_init_writes_is_the_blank_handoff_recognises(self):
+        """One constant, imported by both, or the two drift apart again."""
+        from tools.kindle_studio import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self.project(Path(tmp))
+            self.assertEqual(
+                (project / "launch.md").read_text(), handoff.LAUNCH_SCAFFOLD
+            )
+            self.assertEqual(
+                (project / "tracker.md").read_text(), handoff.TRACKER_SCAFFOLD
+            )
+            self.assertIs(cli.handoff_mod.LAUNCH_SCAFFOLD, handoff.LAUNCH_SCAFFOLD)
+
+    def test_an_edited_launch_plan_becomes_ready(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self.project(Path(tmp))
+            (project / "launch.md").write_text(
+                "# Launch plan\n\nWeek one: mail ten readers.\n"
+            )
+            self.assertEqual(self.statuses(project)["10_Launch_Plan"], "ready")
+
+    def test_editing_the_plan_without_removing_the_note_is_not_enough(self):
+        """Leaving the scaffold's own sentence in place is not a plan."""
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self.project(Path(tmp))
+            (project / "launch.md").write_text(handoff.LAUNCH_SCAFFOLD.rstrip("\n") + "\n")
+            self.assertEqual(self.statuses(project)["10_Launch_Plan"], "template")
+
+    def test_a_blanked_file_still_gets_the_structured_template(self):
+        """An empty launch.md is not a plan either, and the document says why."""
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self.project(Path(tmp))
+            (project / "launch.md").write_text("   \n\n")
+            result = handoff.build(project)
+            item = next(i for i in result.items if i.key == "10_Launch_Plan")
+            self.assertEqual(item.status, "template")
+            self.assertIn("yours to write", item.detail)
+
+    def test_the_filled_document_does_not_repeat_the_files_heading(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self.project(Path(tmp))
+            (project / "launch.md").write_text(
+                "# Launch plan\n\nWeek one: mail ten readers.\n"
+            )
+            (project / "tracker.md").write_text(
+                "# Book tracker\n\n| Book | Stage | Gate | What failed | What to change |\n"
+                "| --- | --- | --- | --- | --- |\n"
+                "| Quiet | draft | BQI | length | write more |\n"
+            )
+            handoff.write(handoff.build(project))
+            launch = (project / "handoff" / "10_Launch_Plan.md").read_text()
+            tracker = (project / "handoff" / "11_Book_Tracker.md").read_text()
+        for text, heading in ((launch, "# Launch plan"), (tracker, "# Book tracker")):
+            h1 = [line for line in text.splitlines() if line.startswith("# ")]
+            self.assertEqual([heading], h1, text)
+
+    def test_the_readme_separates_learning_nothing_from_not_being_written(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self.project(Path(tmp))
+            text = handoff.readme(handoff.build(project))
+        self.assertIn("## Still blank", text)
+        self.assertIn("## Not finished", text)
+        # The blank belongs under its own heading, not under the failures.
+        blank_part = text.split("## Still blank")[1]
+        self.assertIn("**Launch plan**", blank_part)
+        failures = text.split("## Not finished")[1].split("## Still blank")[0]
+        self.assertNotIn("Launch plan", failures)
+
+    def test_a_document_about_the_figures_states_the_rule_the_code_uses(self):
+        """The prose said 15 characters; figures.py refuses anything under 20."""
+        from tools.kindle_studio import figures
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self.project(Path(tmp))
+            handoff.write(handoff.build(project))
+            text = (project / "handoff" / "09_Visuals_and_Style.md").read_text()
+        self.assertIn("at least 20 characters", text)
+        short = {"id": "f", "kind": "callout", "title": "T", "alt": "x" * 19}
+        with self.assertRaises(figures.FigureError):
+            figures.render(short)
+
+
 class EmptyChapterTests(unittest.TestCase):
     """A heading with no text is a blank page the reader turns to."""
 
