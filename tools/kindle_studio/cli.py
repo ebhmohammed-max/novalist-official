@@ -865,7 +865,7 @@ def cmd_preflight(args) -> int:
     result.add(
         "Book Quality Index",
         bqi.total >= 90 and not weak,
-        f"{bqi.total}/100"
+        f"{bqi.total}/{bqi.maximum}"
         + (
             ""
             if bqi.total >= 90 and not weak
@@ -876,7 +876,7 @@ def cmd_preflight(args) -> int:
     result.add(
         "Human Authenticity Index",
         hai.total >= 90 and not weak_hai,
-        f"{hai.total}/100"
+        f"{hai.total}/{hai.maximum}"
         + (
             ""
             if hai.total >= 90 and not weak_hai
@@ -1090,7 +1090,10 @@ def cmd_report(args) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(page, encoding="utf-8")
     print(f"Wrote {out}")
-    print(f"Book Quality Index {bqi.total}/100 · Human Authenticity Index {hai.total}/100 · {verdict}")
+    print(
+        f"Book Quality Index {bqi.total}/{bqi.maximum} · "
+        f"Human Authenticity Index {hai.total}/{hai.maximum} · {verdict}"
+    )
     return 0 if verdict == "PUBLISH READY" else 1
 
 

@@ -36,6 +36,7 @@ from tools.kindle_studio import (  # noqa: E402
     policy,
     prose,
     provenance,
+    report,
     scorecards,
     strokes,
     validate,
@@ -3423,6 +3424,52 @@ class ImageBuildGateTests(unittest.TestCase):
             png = Canvas(60, 40, background=(90, 60, 30), scale=1).to_png()
             (project / "images" / "kettle.png").write_bytes(png)
             self.assertEqual(cli.main(["build", "--project", str(project)]), 0)
+
+
+class ScoreDenominatorTests(unittest.TestCase):
+    """A score must be printed against the maximum it is actually scored out of.
+
+    The Book Quality Index sums its criteria to 110, but the HTML report and the
+    pre-flight row both printed "/100". An author reading 93/100 was being shown
+    a number the gate does not use, and 7 points of headroom that does not exist.
+    """
+
+    def test_the_book_quality_index_maximum_is_not_one_hundred(self):
+        document = manuscript.parse("# One\nProse paragraph.\n")
+        card = scorecards.book_quality(document, validate.Report(), [], None, {})
+        self.assertEqual(card.maximum, 110)
+        self.assertNotEqual(card.maximum, 100)
+
+    def test_the_gate_blocker_names_the_real_maximum(self):
+        low = scorecards.Scorecard("Book Quality Index")
+        low.add("Structure and flow", 10, 100, "test")
+        hai = scorecards.Scorecard("Human Authenticity Index")
+        hai.add("Text written by the human", 50, 100, "test")
+        verdict, blockers = scorecards.gate(low, hai, validate.Report(), True, [], [])
+        self.assertEqual(verdict, "NOT READY")
+        self.assertTrue(any("/100" in b for b in blockers), blockers)
+
+    def test_the_report_kpi_uses_the_card_maximum(self):
+        card = scorecards.Scorecard("Book Quality Index")
+        card.add("Everything", 93, 110, "test")
+        html = report.build(
+            meta={"title": "T"},
+            document=manuscript.parse("# One\nProse.\n"),
+            figures=[],
+            cover_concepts=[],
+            package_report=validate.Report(),
+            source_report=validate.Report(),
+            bqi=card,
+            hai=card,
+            gate_verdict="NOT READY",
+            gate_blockers=[],
+            answers={},
+            listing_html="",
+            provenance_rows=0,
+            prose_report=None,
+        )
+        self.assertIn("93/110", html)
+        self.assertNotIn("93/100", html)
 
 
 class MarkerStrictnessTests(unittest.TestCase):

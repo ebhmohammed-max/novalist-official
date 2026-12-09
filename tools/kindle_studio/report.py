@@ -161,8 +161,11 @@ def build(
 
     words = document.word_count
     parts.append('<div class="kpis">')
-    parts.append(_kpi(f"{bqi.total}", "Book quality index"))
-    parts.append(_kpi(f"{hai.total}", "Human authenticity index"))
+    # The denominator comes from the card. It was hard-coded to 100, but the
+    # Book Quality Index is out of 110, so the report showed a score the gate
+    # was not reading: 93/110 was printed as 93/100.
+    parts.append(_kpi(f"{bqi.total}/{bqi.maximum}", "Book quality index"))
+    parts.append(_kpi(f"{hai.total}/{hai.maximum}", "Human authenticity index"))
     parts.append(_kpi(f"{words:,}", "Words"))
     parts.append(_kpi(f"{len(document.chapters)}", "Chapters"))
     parts.append(_kpi(f"{len(figures)}", "Figures"))

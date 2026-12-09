@@ -433,12 +433,12 @@ def gate(
     for flag, message in gaps or []:
         blockers.append(f"scorecard claims {flag} but {message}")
     if bqi.total < 90:
-        blockers.append(f"Book Quality Index {bqi.total}/100 is below the 90 gate")
+        blockers.append(f"Book Quality Index {bqi.total}/{bqi.maximum} is below the 90 gate")
     weak = [c for c in bqi.criteria if c.share < 0.7]
     for criterion in weak:
         blockers.append(f"BQI criterion '{criterion.name}' at {criterion.share:.0%} is under 70%")
     if hai.total < 90:
-        blockers.append(f"Human Authenticity Index {hai.total}/100 is below the 90 gate")
+        blockers.append(f"Human Authenticity Index {hai.total}/{hai.maximum} is below the 90 gate")
     if not package_report.ok:
         blockers.append(f"package validation returned {package_report.verdict()}")
     for finding in getattr(package_report, "findings", []):

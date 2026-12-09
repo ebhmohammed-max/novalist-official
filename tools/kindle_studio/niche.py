@@ -241,7 +241,7 @@ def gate(card, niche: Niche) -> tuple[str, list[str]]:
     """Hard gate: 75 total, no criterion under half, compliance at 6 or better."""
     blockers: list[str] = []
     if card.total < GATE_TOTAL:
-        blockers.append(f"Niche Scorecard {card.total}/100 is below the {GATE_TOTAL} gate")
+        blockers.append(f"Niche Scorecard {card.total}/{card.maximum} is below the {GATE_TOTAL} gate")
     for criterion in card.criteria:
         if criterion.share < GATE_MIN_SHARE:
             blockers.append(
@@ -396,7 +396,7 @@ def markdown(dossier, card, verdict: str, blockers: list[str]) -> str:
     lines = [f"# Niche scorecard — {dossier.name}", ""]
     if dossier.category:
         lines += [f"Category: {dossier.category}", ""]
-    lines += [f"**{verdict}** — {card.total}/100", ""]
+    lines += [f"**{verdict}** — {card.total}/{card.maximum}", ""]
     if blockers:
         lines += ["## What is blocking it", ""]
         lines += [f"- {blocker}" for blocker in blockers]

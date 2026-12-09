@@ -570,10 +570,16 @@ material is the only thing a competitor cannot copy.
 `score` exits non-zero until every hard gate passes:
 
 - Book Quality Index **at least 90**, with no criterion under 70% of its maximum.
-- Human Authenticity Index **at least 90**.
+  The criteria sum to 110, so the figure is written `93/110`, not `93/100`.
+- Human Authenticity Index **at least 90**, out of 100.
 - Package validation **PASS**.
 - A `LICENCES.md` exists, so every asset you did not make is logged.
 - Provenance log **clean**.
+
+The denominators are printed from the card, not hard-coded. They were not: the
+HTML report and the pre-flight row both printed `93/100` for a Book Quality
+Index scored out of 110, so the author was shown a different number from the one
+the gate reads, with seven points of headroom that did not exist.
 
 A book at 84 with a precise fix list is worth more than an inflated 95, so the
 scores are computed from files and counts, never from opinion. The authenticity
