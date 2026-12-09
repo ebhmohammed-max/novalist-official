@@ -242,6 +242,8 @@ def analyse(document, long_sentence=28, wall_of_text=140, language: str = "en") 
 
     for chapter in document.chapters:
         text = _chapter_text(chapter)
+        # The filler pass sees code; the readability arithmetic does not.
+        filler_text = _chapter_text(chapter, include_code=True)
         chapter_sentences = sentences(text)
         words = WORD.findall(text)
         syllables_total = sum(syllables(word) for word in words)
@@ -261,13 +263,13 @@ def analyse(document, long_sentence=28, wall_of_text=140, language: str = "en") 
             if len(WORD.findall(paragraph)) > wall_of_text and len(wall_examples) < 3:
                 wall_examples.append(_excerpt(paragraph))
 
-        lower = text.lower()
+        filler_lower = filler_text.lower()
         for phrase in GENERIC_PHRASES:
-            if phrase in lower:
+            if phrase in filler_lower:
                 generic_hits.setdefault(phrase, []).append(chapter.title)
 
         for pattern, label in CRUTCH_PATTERNS:
-            for match in pattern.finditer(text):
+            for match in pattern.finditer(filler_text):
                 crutch_hits.setdefault(label, []).append(_excerpt(match.group(0)))
 
         for word in words:
@@ -398,14 +400,26 @@ def analyse(document, long_sentence=28, wall_of_text=140, language: str = "en") 
     )
 
 
-def _chapter_text(chapter) -> str:
-    """Everything the reader reads in a chapter, as plain sentences."""
+def _chapter_text(chapter, include_code: bool = False) -> str:
+    """Everything the reader reads in a chapter, as plain sentences.
+
+    `include_code` matters. Code carries filler like any other text — a model's
+    clichés turn up in the comments — so the stock-phrase count wants it. But
+    the reading grade does not: a `configuration_parameters` argument is one
+    enormous "word" to a syllable counter, and including code drove a sample
+    chapter from grade 7 to grade 15.3. So the two measurements see different
+    text, deliberately.
+    """
     parts: list[str] = []
     for block in chapter.blocks:
         if isinstance(block, tuple):
             kind, value = block
             if kind in {"p", "h2", "h3", "quote", "li", "ol"}:
                 parts.append(str(value))
+            elif kind == "pre" and include_code:
+                # A labelled fence stores (code, language); take the code only.
+                code = value[0] if isinstance(value, tuple) else value
+                parts.append(str(code))
             elif kind == "table":
                 for cell in value.header:
                     parts.append(cell)

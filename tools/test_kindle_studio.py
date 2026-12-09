@@ -3426,6 +3426,60 @@ class ImageBuildGateTests(unittest.TestCase):
             self.assertEqual(cli.main(["build", "--project", str(project)]), 0)
 
 
+class ProseCodeTests(unittest.TestCase):
+    """Code is read text: it carries filler, but it must not set the reading grade."""
+
+    CHAPTER = """# A chapter
+
+The pan was still hot when I wrote the first note, and the note said one thing about the evening.
+
+```python
+import pandas as pd
+# {comment}
+def transform_dataset(dataframe_input, configuration_parameters=None):
+    return dataframe_input.apply(lambda row: row.value * configuration_parameters)
+```
+
+That line is the whole method, and I kept it in a notebook for eleven nights running.
+"""
+
+    def report(self, comment: str = "x = 1"):
+        document = manuscript.parse(self.CHAPTER.format(comment=comment))
+        return prose.analyse(document)
+
+    def test_a_stock_phrase_inside_a_code_fence_is_found(self):
+        report = self.report("# In today's fast-paced world, this is a game-changer.")
+        codes = [f.code for f in report.findings]
+        self.assertIn("prose.generic", codes)
+        message = next(f.message for f in report.findings if f.code == "prose.generic")
+        self.assertIn("game-changer", message)
+
+    def test_code_does_not_drag_the_reading_grade(self):
+        # Identifier soup is not prose. Including it took this chapter from
+        # grade 6.6 to 15.3 because `configuration_parameters` counts as a
+        # four-syllable word.
+        plain = self.report()
+        self.assertLess(plain.grade, 9.0)
+        self.assertLess(plain.grade, 12.0)
+
+    def test_a_crutch_pattern_in_a_comment_is_found(self):
+        # "not just X but Y" is one of CRUTCH_PATTERNS; "it is worth noting"
+        # is not a pattern at all, which is why this uses a real one.
+        report = self.report("# This is not just a helper but a whole approach.")
+        labels = [f.message for f in report.findings if f.code == "prose.crutch"]
+        self.assertTrue(labels, "a crutch phrase in a code comment went unseen")
+
+    def test_a_labelled_fence_is_read_not_its_language(self):
+        # The stored value is (code, language); the word 'python' must not be
+        # counted as text, or every python block adds a meaningless token.
+        from tools.kindle_studio import prose as prose_mod
+
+        document = manuscript.parse("# A\n\n```python\nprint(1)\n```\n")
+        text = prose_mod._chapter_text(document.chapters[0], include_code=True)
+        self.assertIn("print(1)", text)
+        self.assertNotIn("python", text)
+
+
 class ScoreDenominatorTests(unittest.TestCase):
     """A score must be printed against the maximum it is actually scored out of.
 

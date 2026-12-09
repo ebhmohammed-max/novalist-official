@@ -632,6 +632,13 @@ with the same two words (`prose.repeated-openers`), sentences over 28 words,
 paragraphs over 140 words, a reading grade outside the 7–9 band, and, when you
 ask for them, adverb density and em-dash density.
 
+Two measurements see different text, on purpose. The filler and crutch passes
+read code fences too, because a model's clichés turn up in code comments and a
+reader reads those comments. The reading grade does not, because a
+`configuration_parameters` argument is one enormous word to a syllable counter:
+including code took a sample chapter from grade 6.6 to grade 15.3. Code fences
+were previously skipped by both, so a stock phrase inside one scored as invisible.
+
 Two design choices matter:
 
 - **The phrase list is short and specific.** A linter that flags every adverb
