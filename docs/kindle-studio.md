@@ -37,7 +37,7 @@ habits:
 | --- | --- |
 | A cover that reads at 1600 px and disappears at 100 px | Renders three typographic concepts at KDP's 1.6:1 and a 100 px thumbnail of each, plus a grayscale copy for e-ink |
 | Diagrams that look like clip art or do not exist | Six figure kinds drawn by code, contrast-checked at build time, never AI-generated imagery |
-| An EPUB that opens in one reader and breaks in another | EPUB 3 with NCX, a real nav document, one file per chapter, alt text on every image |
+| An EPUB that opens in one reader and breaks in another | EPUB 3 with NCX, a two-level nav document, one file per chapter, alt text on every image |
 | Broken internal links and missing images | A validator that opens the built zip and follows every href and src |
 | A thin book that reviewers punish | A scorecard that will not let a 384-word stub through the gate |
 | A disclosure answer guessed at publish time | Answers derived from a provenance log you keep as you write |
@@ -320,6 +320,25 @@ verbatim — `[[Note: A key idea]]` printed with its brackets, on the page of a
 book the build had called `PASS`. Only `[[toc]]` was ever caught. A parser that
 looks like it accepts a syntax and then prints it instead is worse than one
 that refuses it.
+
+### Navigation goes two levels deep
+
+A chapter with sections gives the reader a contents list that can jump to a
+section, not just to the chapter that contains it. Each `##` heading carries an
+id, and both the nav document and the NCX nest those sections under their
+chapter. `###` headings stay out: three levels is more than a phone shows, and a
+nav that is longer than it is useful is its own problem.
+
+`build()` accepted a `nav_depth` argument for its whole life and never read it.
+Every book therefore shipped a flat list of chapter titles, and the sections
+inside a chapter were unreachable from the reader's navigation. It is read now,
+and defaults to 2. A book without sections looks the same as before.
+
+This also closed a hole in the validator. It followed a link's path but ignored
+its fragment: `text/c000.xhtml#some-section` passed as long as `c000.xhtml`
+existed, whatever the fragment said. So a contents entry pointing at a section
+id that had been renamed or deleted validated cleanly, and the reader's jump went
+nowhere. The fragment is checked against the target document now.
 
 ### Your own photographs and art
 

@@ -101,6 +101,8 @@ class _Renderer:
         self.warn = warn
         self.used_figures: list[str] = []
         self.used_images: list[str] = []
+        self.used_sections: set[str] = set()
+        self.section_ids: list[tuple[str, str]] = []  # (slug, heading text)
 
     def __call__(self, blocks: list) -> str:
         out: list[str] = []
@@ -131,7 +133,11 @@ class _Renderer:
             if kind == "p":
                 out.append(f"<p>{_esc(value)}</p>")
             elif kind == "h2":
-                out.append(f"<h2>{_esc(value)}</h2>")
+                # An id, so the navigation document can link to the section
+                # rather than only to the chapter that contains it. Without one
+                # an EPUB reader has nothing to jump to, and the whole book
+                # shows as a flat list of chapter titles.
+                out.append(f'<h2 id="{_esc(_section_slug(value, self))}">{_esc(value)}</h2>')
             elif kind == "h3":
                 out.append(f"<h3>{_esc(value)}</h3>")
             elif kind == "quote":
@@ -216,6 +222,23 @@ class FigureAsset:
         return _slug(self.id)
 
 
+def _section_slug(value: str, renderer) -> str:
+    """A unique, stable id for one section heading.
+
+    Two sections called "The same thing" in different chapters are fine; two in
+    the same chapter would otherwise share an id and the second would be
+    unreachable from the navigation.
+    """
+    base = _slug(str(value))[:48]
+    slug, seen = base, 1
+    while slug in renderer.used_sections:
+        seen += 1
+        slug = f"{base}-{seen}"
+    renderer.used_sections.add(slug)
+    renderer.section_ids.append((slug, str(value)))
+    return slug
+
+
 def _slug(value: str) -> str:
     keep = [ch.lower() if ch.isalnum() else "-" for ch in value]
     slug = "".join(keep)
@@ -235,7 +258,7 @@ def build(
     figures: list[FigureAsset],
     assets: dict[str, bytes],
     out_path: Path,
-    nav_depth: int = 1,
+    nav_depth: int = 2,
 ) -> BuildResult:
     """Write the EPUB to out_path and return what went into it."""
     warnings: list[str] = []
@@ -256,9 +279,23 @@ def build(
         warnings.append(f"image '{name}' is in images/ but the manuscript never uses it")
 
     renderer = _Renderer(figure_map, image_files, warnings.append)
-    front_html = [matter.chapter_html(ch, renderer) for ch in document.front]
-    body_html = [matter.chapter_html(ch, renderer) for ch in document.body]
-    back_html = [matter.chapter_html(ch, renderer) for ch in document.back]
+    # Sections are recorded per chapter as the renderer walks it, so the nav can
+    # nest them under the chapter that owns them.
+    rendered: list[tuple[str, list[tuple[str, str]]]] = []
+    for chapter in document.front + document.body + document.back:
+        renderer.section_ids = []
+        html = matter.chapter_html(chapter, renderer)
+        rendered.append((html, list(renderer.section_ids)))
+    front_count = len(document.front)
+    body_count = len(document.body)
+    front_pairs = rendered[:front_count]
+    body_pairs = rendered[front_count : front_count + body_count]
+    back_pairs = rendered[front_count + body_count :]
+    front_html = [html for html, _ in front_pairs]
+    body_html = [html for html, _ in body_pairs]
+    back_html = [html for html, _ in back_pairs]
+    sections_by_html = {id(html): sections for html, sections in rendered}
+    section_lists = [sections for _, sections in rendered]
 
     for chapter in document.chapters:
         if not chapter.blocks:
@@ -345,7 +382,9 @@ def build(
         ).encode("utf-8")
         spine.append((ident, href))
         manifest.append((ident, href, "application/xhtml+xml", ""))
-        nav_entries.append((chapter.title, href, []))
+        sections = section_lists[order]
+        children = [(label, f"{href}#{slug}") for slug, label in sections]
+        nav_entries.append((chapter.title, href, children))
 
     for asset in figures:
         path = f"OEBPS/images/{asset.filename}"
@@ -357,10 +396,20 @@ def build(
         files[f"OEBPS/images/{name}"] = data
         manifest.append((f"img-{_slug(name)}", f"images/{name}", media, ""))
 
-    nav_items = []
-    for label, href, _ in nav_entries:
-        nav_items.append(f'<li><a href="{href}">{_esc(label)}</a></li>')
-    nav_body = "".join(nav_items)
+    # nav_depth was accepted and ignored: the navigation document listed
+    # chapters only, so a book with sections gave the reader a flat list and
+    # nothing to jump to inside a chapter. Depth 2 nests each chapter's
+    # sections under it.
+    def nav_item(label: str, href: str, children: list[tuple[str, str]]) -> str:
+        if nav_depth >= 2 and children:
+            inner = "".join(
+                f'<li><a href="{child_href}">{_esc(child_label)}</a></li>'
+                for child_label, child_href in children
+            )
+            return f'<li><a href="{href}">{_esc(label)}</a><ol>{inner}</ol></li>'
+        return f'<li><a href="{href}">{_esc(label)}</a></li>'
+
+    nav_body = "".join(nav_item(*entry) for entry in nav_entries)
     files["OEBPS/nav.xhtml"] = _page(
         title="Navigation",
         body=f'<nav epub:type="toc" id="nav"><h1>Contents</h1><ol>{nav_body}</ol></nav>',
@@ -368,16 +417,38 @@ def build(
         style_href="styles/book.css",
     ).encode("utf-8")
 
-    ncx_points = "\n".join(
-        f'    <navPoint id="navpoint-{i}" playOrder="{i}"><navLabel><text>{_esc(label)}</text>'
-        f'</navLabel><content src="{href}"/></navPoint>'
-        for i, (label, href, _) in enumerate(nav_entries, start=1)
-    )
+    ncx_points: list[str] = []
+    counter = 0
+    for label, href, children in nav_entries:
+        counter += 1
+        order = counter
+        if nav_depth >= 2 and children:
+            inner = ""
+            for child_label, child_href in children:
+                counter += 1
+                inner += (
+                    f'<navPoint id="navpoint-{counter}" playOrder="{counter}">'
+                    f"<navLabel><text>{_esc(child_label)}</text></navLabel>"
+                    f'<content src="{child_href}"/></navPoint>'
+                )
+            ncx_points.append(
+                f'    <navPoint id="navpoint-{order}" playOrder="{order}">'
+                f"<navLabel><text>{_esc(label)}</text></navLabel>"
+                f'<content src="{href}"/>{inner}</navPoint>'
+            )
+        else:
+            ncx_points.append(
+                f'    <navPoint id="navpoint-{order}" playOrder="{order}">'
+                f"<navLabel><text>{_esc(label)}</text></navLabel>"
+                f'<content src="{href}"/></navPoint>'
+            )
+    ncx_points = "\n".join(ncx_points)
+    ncx_depth = 2 if nav_depth >= 2 else 1
     files["OEBPS/toc.ncx"] = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         f'<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">'
         f"<head><meta name=\"dtb:uid\" content=\"{book_id}\"/>"
-        f'<meta name="dtb:depth" content="1"/>'
+        f'<meta name="dtb:depth" content="{ncx_depth}"/>'
         f'<meta name="dtb:totalPageCount" content="0"/>'
         f'<meta name="dtb:maxPageNumber" content="0"/></head>'
         f"<docTitle><text>{_esc(meta.title)}</text></docTitle>"

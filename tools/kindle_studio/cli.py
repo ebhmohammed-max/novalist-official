@@ -640,7 +640,12 @@ def cmd_build(args) -> int:
     assets = _images(project)
 
     out = project / "build" / "book.epub"
-    result = epub.build(document, _meta(book), cover_png, figure_assets, assets, out)
+    # Nested navigation is the default: a reader with a two-level contents list
+    # can jump to a section, and a book without sections is unaffected.
+    depth = int(book.get("navigation", {}).get("depth", 2) or 2)
+    result = epub.build(
+        document, _meta(book), cover_png, figure_assets, assets, out, nav_depth=depth
+    )
     report = validate.check_package(out)
     print(validate.format_report(report, f"Package validation: {out.name}"))
     for warning in result.warnings:

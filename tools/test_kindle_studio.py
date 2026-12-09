@@ -3426,6 +3426,138 @@ class ImageBuildGateTests(unittest.TestCase):
             self.assertEqual(cli.main(["build", "--project", str(project)]), 0)
 
 
+class NavigationDepthTests(unittest.TestCase):
+    """A reader with a two-level contents list can jump to a section.
+
+    nav_depth was accepted by build() and never read, so every book got a flat
+    list of chapter titles and nothing inside a chapter was reachable from the
+    reader's navigation.
+    """
+
+    TEXT = """# Part one
+
+Opening prose for part one.
+
+## The first section
+Text under the first section.
+
+### A deeper heading
+Not in the nav; three levels is more than a phone shows.
+
+## The second section
+Text under the second section.
+
+# Part two
+
+Prose for part two.
+
+## Only section
+Text.
+"""
+
+    def build(self, tmp: Path, depth: int | None = None):
+        document = manuscript.parse(self.TEXT)
+        meta = matter.BookMeta(title="T", author="A", book_code="X")
+        out = tmp / "x.epub"
+        kwargs = {} if depth is None else {"nav_depth": depth}
+        epub.build(document, meta, None, [], {}, out, **kwargs)
+        with zipfile.ZipFile(out) as archive:
+            nav = archive.read("OEBPS/nav.xhtml").decode()
+            ncx = archive.read("OEBPS/toc.ncx").decode()
+            chapter = archive.read("OEBPS/text/c000.xhtml").decode()
+        return nav, ncx, chapter
+
+    def test_sections_are_nested_under_their_chapter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            nav, _ncx, _chapter = self.build(Path(tmp))
+        self.assertIn('href="text/c000.xhtml#the-first-section"', nav)
+        self.assertIn('href="text/c000.xhtml#the-second-section"', nav)
+        # Two <ol> is the nesting: one for chapters, one inside a chapter.
+        self.assertGreaterEqual(nav.count("<ol>"), 2)
+
+    def test_deep_headings_are_left_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            nav, _ncx, _chapter = self.build(Path(tmp))
+        self.assertNotIn("a-deeper-heading", nav)
+
+    def test_depth_one_still_gives_a_flat_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            nav, ncx, _chapter = self.build(Path(tmp), depth=1)
+        self.assertNotIn("#the-first-section", nav)
+        # Every <ol> holds only chapter links: one ol, closing right after the
+        # last anchor, with no second list nested inside it.
+        self.assertEqual(nav.count("<ol>"), 1)
+        self.assertIn('name="dtb:depth" content="1"', ncx)
+
+    def test_the_ncx_nests_and_declares_its_depth(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _nav, ncx, _chapter = self.build(Path(tmp))
+        self.assertIn('content="2"', ncx)
+        self.assertIn('src="text/c000.xhtml#the-first-section"', ncx)
+        # A nested navPoint is inside its parent, which means the parent's
+        # </navPoint> comes after the child's.
+        parent = ncx.index("Part one")
+        child = ncx.index("The first section")
+        self.assertLess(parent, child)
+
+    def test_section_headings_carry_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _nav, _ncx, chapter = self.build(Path(tmp))
+        self.assertIn('<h2 id="the-first-section">', chapter)
+
+    def test_two_sections_with_the_same_heading_get_distinct_ids(self):
+        text = "# A\nProse.\n\n## Notes\nOne.\n\n## Notes\nTwo.\n"
+        document = manuscript.parse(text)
+        meta = matter.BookMeta(title="T", author="A", book_code="X")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "x.epub"
+            epub.build(document, meta, None, [], {}, out)
+            with zipfile.ZipFile(out) as archive:
+                chapter = archive.read("OEBPS/text/c000.xhtml").decode()
+                nav = archive.read("OEBPS/nav.xhtml").decode()
+        self.assertIn('id="notes"', chapter)
+        self.assertIn('id="notes-2"', chapter)
+        self.assertIn("#notes-2", nav)
+
+
+class CrossDocumentLinkTests(unittest.TestCase):
+    """The fragment half of file.xhtml#section must be checked, not assumed."""
+
+    def package(self, nav_fragment: str) -> Path:
+        # Build a real book, then rewrite its nav to point somewhere wrong.
+        document = manuscript.parse("# A\nProse.\n\n## A section\nText.\n")
+        meta = matter.BookMeta(title="T", author="A", book_code="X")
+        tmp = Path(tempfile.mkdtemp())
+        out = tmp / "x.epub"
+        epub.build(document, meta, None, [], {}, out)
+        with zipfile.ZipFile(out) as archive:
+            names = archive.namelist()
+            data = {name: archive.read(name) for name in names}
+        nav = data["OEBPS/nav.xhtml"].decode()
+        start = nav.index("<nav ")
+        end = nav.index("</nav>") + 6
+        data["OEBPS/nav.xhtml"] = (
+            nav[:start]
+            + f'<nav epub:type="toc" id="nav"><ol><li><a href="{nav_fragment}">A section</a></li></ol></nav>'
+            + nav[end:]
+        ).encode()
+        broken = tmp / "broken.epub"
+        with zipfile.ZipFile(broken, "w") as archive:
+            for name in names:
+                archive.writestr(name, data[name])
+        return broken
+
+    def test_a_cross_document_link_to_a_missing_id_is_an_error(self):
+        path = self.package("text/c000.xhtml#no-such-section")
+        report = validate.check_package(path)
+        codes = [f.code for f in report.errors]
+        self.assertIn("package.link-broken", codes)
+
+    def test_a_cross_document_link_to_a_real_id_passes(self):
+        path = self.package("text/c000.xhtml#a-section")
+        self.assertTrue(validate.check_package(path).ok)
+
+
 class ProseCodeTests(unittest.TestCase):
     """Code is read text: it carries filler, but it must not set the reading grade."""
 

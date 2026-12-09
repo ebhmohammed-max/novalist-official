@@ -182,6 +182,18 @@ def check_package(path: Path) -> Report:
                 target = posixpath.normpath(
                     posixpath.join(posixpath.dirname(name), path_part)
                 )
+                # The fragment half of a cross-document link was never checked,
+                # only the file it pointed at. So a navigation entry pointing at
+                # a section id that does not exist passed validation, and the
+                # reader got a contents line that jumps nowhere.
+                if fragment and target in names:
+                    target_text = archive.read(target).decode("utf-8", "replace")
+                    if f'id="{fragment}"' not in target_text:
+                        report.error(
+                            "package.link-broken",
+                            f"{name}: link {href} points at #{fragment} in "
+                            f"{posixpath.basename(target)}, which has no such id",
+                        )
                 if target not in names:
                     report.error("package.link-broken", f"{name}: link {href} goes nowhere")
             if "PLACEHOLDER" in text or "TODO" in text.replace("TODOS", ""):
